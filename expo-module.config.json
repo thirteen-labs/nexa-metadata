@@ -1,0 +1,18 @@
+{
+  "platforms": ["android", "ios"],
+  "android": {
+    "modules": [
+      {
+        "packageName": "com.obsidiannorth.nexametadata",
+        "className": "NexaMetadataPackage"
+      }
+    ]
+  },
+  "ios": {
+    "modules": [
+      {
+        "className": "NexaMetadataModule"
+      }
+    ]
+  }
+}

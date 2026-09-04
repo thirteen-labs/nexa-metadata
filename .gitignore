@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+lib/
+*.log
+.DS_Store
+android/build/
+android/.gradle/
+ios/build/
+ios/Pods/
+.expo/
+example/node_modules
+example/.expo
+example/dist
+.env
+*.tsbuildinfo
+coverage/
