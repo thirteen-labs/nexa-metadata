@@ -1,5 +1,9 @@
 # @obsidian_north/nexa-metadata
 
+<p align="center">
+  <img src="./nexa-metadata.png" alt="Nexa Metadata — Universal Metadata Intelligence" width="100%" />
+</p>
+
 Universal metadata extraction, normalization and editing layer for React Native / Expo.
 
 Sits between `MediaStore` / `NexaCore` and your player apps:
