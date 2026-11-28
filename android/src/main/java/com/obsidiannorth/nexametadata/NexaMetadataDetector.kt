@@ -48,23 +48,17 @@ object NexaMetadataDetector {
     // Try magic bytes via InputStream
     try {
       context.contentResolver.openInputStream(uri)?.use { input ->
-        val header = ByteArray(32)
-        val read = input.read(header)
-        if (read >= 4) {
-          val magic = detectByMagic(header, ext)
-          if (magic != null) return magic
-        }
+        val header = readHeader(input, 32)
+        val magic = detectByMagic(header, ext)
+        if (magic != null) return magic
       }
       // Try file path fallback
       val file = File(uriString.removePrefix("file://"))
       if (file.exists()) {
         file.inputStream().use { input ->
-          val header = ByteArray(32)
-          val read = input.read(header)
-          if (read >= 4) {
-            val magic = detectByMagic(header, ext)
-            if (magic != null) return magic
-          }
+          val header = readHeader(input, 32)
+          val magic = detectByMagic(header, ext)
+          if (magic != null) return magic
         }
       }
     } catch (_: Exception) {}
@@ -92,6 +86,17 @@ object NexaMetadataDetector {
     return DetectionResult("unknown", "unknown", "application/octet-stream", 0.0, "unknown", ext)
   }
 
+  private fun readHeader(input: InputStream, length: Int): ByteArray {
+    val header = ByteArray(length)
+    var offset = 0
+    while (offset < length) {
+      val read = input.read(header, offset, length - offset)
+      if (read == -1) break
+      offset += read
+    }
+    return header
+  }
+
   private fun detectByMagic(header: ByteArray, ext: String): DetectionResult? {
     // ID3v2
     if (header[0] == 0x49.toByte() && header[1] == 0x44.toByte() && header[2] == 0x33.toByte()) {
@@ -105,10 +110,46 @@ object NexaMetadataDetector {
     if (header[0] == 0x4f.toByte() && header[1] == 0x67.toByte() && header[2] == 0x67.toByte() && header[3] == 0x53.toByte()) {
       return DetectionResult("audio", "ogg", "audio/ogg", 1.0, "magic", ext)
     }
+    // Raw MP3 frame sync (no ID3 header)
+    if (header[0] == 0xFF.toByte() && (header[1] == 0xFB.toByte() || header[1] == 0xF3.toByte() || header[1] == 0xF2.toByte())) {
+      return DetectionResult("audio", "mp3", "audio/mpeg", 0.9, "magic", ext)
+    }
+    // RIFF container — WAV / AVI / WEBP
+    if (header.size >= 12 && header[0] == 0x52.toByte() && header[1] == 0x49.toByte() && header[2] == 0x46.toByte() && header[3] == 0x46.toByte()) {
+      val form = String(header, 8, 4, Charsets.US_ASCII)
+      return when (form) {
+        "WAVE" -> DetectionResult("audio", "wav", "audio/wav", 1.0, "magic", ext)
+        "AVI " -> DetectionResult("video", "avi", "video/x-msvideo", 1.0, "magic", ext)
+        "WEBP" -> DetectionResult("image", "webp", "image/webp", 1.0, "magic", ext)
+        else -> DetectionResult("unknown", "riff", "application/octet-stream", 0.6, "magic", ext)
+      }
+    }
+    // GIF / ZIP-based documents
+    if (header[0] == 0x47.toByte() && header[1] == 0x49.toByte() && header[2] == 0x46.toByte() && header[3] == 0x38.toByte()) {
+      return DetectionResult("image", "gif", "image/gif", 1.0, "magic", ext)
+    }
+    if (header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() && header[2] == 0x03.toByte() && header[3] == 0x04.toByte()) {
+      return DetectionResult("document", "epub", "application/epub+zip", 0.8, "magic", ext)
+    }
     // ftyp
-    if (header.size >= 8 && header[4] == 0x66.toByte() && header[5] == 0x74.toByte() && header[6] == 0x79.toByte() && header[7] == 0x70.toByte()) {
-      val isAudio = ext == "m4a" || ext == "m4b"
-      return DetectionResult(if (isAudio) "audio" else "video", if (isAudio) "m4a" else "mp4", if (isAudio) "audio/mp4" else "video/mp4", 1.0, "magic", ext)
+    if (header.size >= 12 && header[4] == 0x66.toByte() && header[5] == 0x74.toByte() && header[6] == 0x79.toByte() && header[7] == 0x70.toByte()) {
+      val brand = String(header, 8, 4, Charsets.US_ASCII)
+      when (brand) {
+        "heic", "heix", "hevc", "hevx" -> return DetectionResult("image", "heic", "image/heic", 1.0, "magic", ext)
+        "mif1", "msf1" -> return DetectionResult("image", "heif", "image/heif", 1.0, "magic", ext)
+        "avif", "avis" -> return DetectionResult("image", "avif", "image/avif", 1.0, "magic", ext)
+        "qt  " -> return DetectionResult("video", "mov", "video/quicktime", 1.0, "magic", ext)
+      }
+      val audioBrand = brand == "M4A " || brand == "M4B " || brand == "mp4a"
+      val isAudio = audioBrand || ext == "m4a" || ext == "m4b" || ext == "aac"
+      return DetectionResult(
+        if (isAudio) "audio" else "video",
+        if (isAudio) "m4a" else "mp4",
+        if (isAudio) "audio/mp4" else "video/mp4",
+        if (audioBrand) 1.0 else 0.7,
+        if (audioBrand) "magic" else "extension",
+        ext
+      )
     }
     // EBML (mkv/webm)
     if (header[0] == 0x1a.toByte() && header[1] == 0x45.toByte() && header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte()) {

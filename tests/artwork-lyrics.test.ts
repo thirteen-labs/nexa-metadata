@@ -15,10 +15,12 @@ describe('§6 artwork / §7 lyrics / §26 derived / §39 capabilities', () => {
     expect(deriveFromAudio(213, true, 44100, 1411000).isLossless).toBe(true);
     expect(deriveFromAudio(213, true).quality).toBe('lossless');
   });
-  test('capabilities §39 exposes audio.mp3 read/write/artwork/lyrics', () => {
+  test('capabilities §39 gates write support on the runtime', () => {
     const caps = getCapabilities();
     expect(caps.audio.mp3.read).toBe(true);
-    expect(caps.audio.mp3.write).toBe(true);
+    expect(caps.audio.mp3.artwork).toBe(true);
+    expect(caps.audio.mp3.lyrics).toBe(true);
+    expect(caps.audio.mp3.write).toBe(caps.runtime.native || false);
     expect(caps.image.jpeg.exif).toBe(true);
   });
   test('compare §31 + merge §32', () => {

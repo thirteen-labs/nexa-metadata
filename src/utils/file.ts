@@ -10,8 +10,8 @@ export function getExtension(uri: string): string {
 export function getFileName(uri: string): string {
   const clean = uri.split("?")[0].split("#")[0];
   const seg = clean.split("/").pop() ?? "";
-  // content:// URIs may not have file name — fallback
-  if (!seg || seg.includes(":")) return "unknown";
+  // content://media/.../123 has only an opaque MediaStore id, not a filename.
+  if (!seg || seg.includes(":") || /^\d+$/.test(seg)) return "unknown";
   try {
     return decodeURIComponent(seg);
   } catch {

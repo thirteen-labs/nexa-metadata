@@ -15,7 +15,7 @@ export interface FileIdentity {
 }
 
 export interface HashOptions {
-  algorithm: "md5" | "sha1" | "sha256" | "sha512";
+  algorithm?: "md5" | "sha1" | "sha256" | "sha512";
   /** Only hash first N bytes for large files */
   limitBytes?: number;
 }

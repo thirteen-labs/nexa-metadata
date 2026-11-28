@@ -2,10 +2,13 @@ package com.obsidiannorth.nexametadata
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.system.Os
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 
 class NexaMetadataModule : Module() {
@@ -23,19 +26,21 @@ class NexaMetadataModule : Module() {
       NexaMetadataParser.read(ctx, uri, options)
     }
 
-    // §29 transactional write: backup → temp → validate → atomic replace
+    // §29 transactional write: rollback copy → temp → validate → atomic replace
     AsyncFunction("write") { uri: String, metadata: Map<String, Any?>, config: Map<String, Any?>? ->
-      val file = File(uri.removePrefix("file://"))
+      val parsed = Uri.parse(uri)
+      val file = if (parsed.scheme == "file") File(parsed.path ?: uri.removePrefix("file://")) else File(uri.removePrefix("file://"))
       if (!file.exists()) throw Exception("File not found: $uri")
       val preserveTs = config?.get("preserveTimestamp") as? Boolean ?: false
-      val doBackup = config?.get("backup") as? Boolean ?: false
+      val doBackup = config?.get("backup") as? Boolean ?: true
       val originalTs = if (preserveTs) file.lastModified() else null
       val backupFile = if (doBackup) File(file.parent, "${file.name}.bak") else null
       if (doBackup) file.copyTo(backupFile!!, overwrite = true)
 
-      // jaudiotagger in-place — but wrap with temp validation
       val tempFile = File.createTempFile("nexa_write_", ".tmp", file.parentFile)
+      val rollbackFile = File.createTempFile("nexa_rollback_", ".tmp", file.parentFile)
       try {
+        file.copyTo(rollbackFile, overwrite = true)
         file.copyTo(tempFile, overwrite = true)
         val audioFile = org.jaudiotagger.audio.AudioFileIO.read(tempFile)
         val tag = audioFile.tagOrCreateAndSetDefault
@@ -49,18 +54,26 @@ class NexaMetadataModule : Module() {
         (metadata["composer"] as? String)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.COMPOSER, it) }
         (metadata["conductor"] as? String)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.CONDUCTOR, it) }
         (metadata["lyricist"] as? String)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.LYRICIST, it) }
+        (metadata["track"] as? Number)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.TRACK, it.toString()) }
+        (metadata["disc"] as? Number)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.DISC, it.toString()) }
         audioFile.commit()
         // Validate temp can be read back
         org.jaudiotagger.audio.AudioFileIO.read(tempFile)
-        // Atomic replace
-        tempFile.copyTo(file, overwrite = true)
+        // POSIX rename is atomic on the same filesystem and available since API 21.
+        // Fall back to a copy if the filesystem rejects the rename.
+        try {
+          Os.rename(tempFile.absolutePath, file.absolutePath)
+        } catch (_: Exception) {
+          tempFile.copyTo(file, overwrite = true)
+        }
         if (originalTs != null) file.setLastModified(originalTs)
       } catch (e: Exception) {
-        // Restore backup on failure
-        if (doBackup && backupFile!!.exists()) backupFile.copyTo(file, overwrite = true)
+        if (backupFile?.exists() == true) backupFile.copyTo(file, overwrite = true)
+        else if (rollbackFile.exists()) rollbackFile.copyTo(file, overwrite = true)
         throw Exception("WRITE_FAILED: ${e.message}")
       } finally {
         tempFile.delete()
+        rollbackFile.delete()
       }
     }
 
@@ -94,12 +107,15 @@ class NexaMetadataModule : Module() {
       val fields = mutableListOf<String>()
       if (preset != null) {
         fields.addAll(when (preset) {
-          "privacy" -> listOf("gps", "location", "device")
-          "clean" -> listOf("gps", "device", "software", "author")
+          "privacy" -> listOf("gps", "location", "device", "camera")
+          "social" -> listOf("gps", "location")
+          "web" -> listOf("gps", "device", "software")
+          "clean", "minimal" -> listOf("gps", "device", "software", "author", "location", "camera")
           else -> listOf("gps")
         })
       }
-      fields.addAll(remove)
+      if ("all" in remove) fields.addAll(listOf("gps", "location", "device", "software", "author", "camera"))
+      fields.addAll(remove.filter { it != "all" })
       // Delegate to remove logic
       val file = File(uri.removePrefix("file://"))
       if (file.extension.lowercase() in listOf("jpg", "jpeg", "png", "heic", "webp")) {
@@ -125,17 +141,25 @@ class NexaMetadataModule : Module() {
 
     AsyncFunction("hash") { uri: String, options: Map<String, Any?>? ->
       val algo = (options?.get("algorithm") as? String ?: "sha256").uppercase()
-      val limit = (options?.get("limitBytes") as? Number)?.toLong()
-      val file = File(uri.removePrefix("file://"))
-      val ctx = appContext.reactContext ?: throw Exception("ReactContext unavailable")
-      val inputFile = if (file.exists()) file else {
-        // content:// → copy to temp
-        val temp = File.createTempFile("nexa_hash_", ".tmp", ctx.cacheDir)
-        ctx.contentResolver.openInputStream(android.net.Uri.parse(uri))?.use { ins -> temp.outputStream().use { ins.copyTo(it) } }
-        temp
+      val digestName = when (algo) {
+        "SHA1" -> "SHA-1"
+        "SHA256" -> "SHA-256"
+        "SHA512" -> "SHA-512"
+        "MD5" -> "MD5"
+        else -> throw Exception("INVALID_METADATA: Unsupported hash algorithm $algo")
       }
-      val digest = MessageDigest.getInstance(when (algo) { "SHA1" -> "SHA-1"; "SHA256" -> "SHA-256"; "SHA512" -> "SHA-512"; "MD5" -> "MD5"; else -> "SHA-256" })
-      inputFile.inputStream().use { ins ->
+      val limit = (options?.get("limitBytes") as? Number)?.toLong()?.takeIf { it >= 0 }
+      val ctx = appContext.reactContext ?: throw Exception("ReactContext unavailable")
+      val parsed = Uri.parse(uri)
+      val file = if (parsed.scheme == "file") File(parsed.path ?: uri.removePrefix("file://")) else File(uri.removePrefix("file://"))
+
+      val stream: InputStream = if (file.exists()) {
+        file.inputStream()
+      } else {
+        ctx.contentResolver.openInputStream(parsed) ?: throw Exception("FILE_NOT_FOUND: $uri")
+      }
+      val digest = MessageDigest.getInstance(digestName)
+      stream.use { ins ->
         val buf = ByteArray(8192)
         var remaining = limit
         while (true) {

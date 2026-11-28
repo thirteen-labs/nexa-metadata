@@ -4,6 +4,7 @@ import type { FileInfo } from "./FileInfo";
 import type { LoudnessMetadata } from "./Loudness";
 import type { IdentifierMetadata } from "./Identifiers";
 import type { LyricsMetadata } from "./Lyrics";
+import type { MetadataEnvelopeFields } from "./MetadataEnvelope";
 
 export type AudioCodec =
   | "mp3"
@@ -35,7 +36,7 @@ export interface AudioTechnical {
   encoder?: string;
 }
 
-export interface AudioMetadata {
+export interface AudioMetadata extends MetadataEnvelopeFields {
   type: "audio";
   file: FileInfo;
   common: CommonMetadata;

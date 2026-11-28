@@ -22,6 +22,8 @@ export interface MagicSignature {
 export const MAGIC_TABLE: MagicSignature[] = [
   // Audio
   { offset: 0, bytes: [0x49, 0x44, 0x33], type: "audio", format: "mp3", mimeType: "audio/mpeg" }, // ID3v2
+  // Raw MPEG audio frame sync (no ID3 tag); mask allows layer/protection variants.
+  { offset: 0, bytes: [0xff, 0xfb], mask: [0xff, 0xf2], type: "audio", format: "mp3", mimeType: "audio/mpeg" },
   { offset: 0, bytes: [0x66, 0x4c, 0x61, 0x43], type: "audio", format: "flac", mimeType: "audio/flac" }, // fLaC
   { offset: 0, bytes: [0x4f, 0x67, 0x67, 0x53], type: "audio", format: "ogg", mimeType: "audio/ogg" }, // OggS
   { offset: 0, bytes: [0x52, 0x49, 0x46, 0x46], type: "audio", format: "wav", mimeType: "audio/wav" }, // RIFF (wav/avi)
@@ -68,19 +70,45 @@ export function detectByMagicBytes(header: Uint8Array, extension: string): Detec
         }
         continue;
       }
-      // ftyp: refine brand
-      if (sig.bytes[0] === 0x66 && header.length >= 12) {
+      // ftyp: refine brand. Gate on the ftyp signature itself — fLaC also starts with 0x66.
+      if (sig.offset === 4 && sig.format === "mp4" && header.length >= 12) {
         const brand = String.fromCharCode(header[8], header[9], header[10], header[11]);
-        // M4A brands
-        if (["M4A ", "M4B ", "mp42", "isom"].includes(brand)) {
-          // Caller will reconcile extension vs brand; treat as mp4 family
-          const isAudio = extension === "m4a" || extension === "m4b" || extension === "aac";
+        const imageBrand: Record<string, { format: string; mimeType: string }> = {
+          heic: { format: "heic", mimeType: "image/heic" },
+          heix: { format: "heic", mimeType: "image/heic" },
+          hevc: { format: "heic", mimeType: "image/heic" },
+          hevx: { format: "heic", mimeType: "image/heic" },
+          mif1: { format: "heif", mimeType: "image/heif" },
+          msf1: { format: "heif", mimeType: "image/heif" },
+          avif: { format: "avif", mimeType: "image/avif" },
+          avis: { format: "avif", mimeType: "image/avif" },
+        };
+        const image = imageBrand[brand];
+        if (image) {
+          return {
+            type: "image",
+            format: image.format,
+            mimeType: image.mimeType,
+            confidence: 1,
+            method: "magic",
+            extension,
+          };
+        }
+        if (brand === "qt  ") {
+          return { type: "video", format: "mov", mimeType: "video/quicktime", confidence: 1, method: "magic", extension };
+        }
+        // Audio-only brands are authoritative; generic isom/mp42 need the extension
+        // to disambiguate, so confidence is lowered rather than pretending certainty.
+        const audioBrand = brand === "M4A " || brand === "M4B " || brand === "mp4a";
+        const genericBrand = brand === "isom" || brand === "mp42" || brand === "avc1" || brand === "hvc1";
+        if (audioBrand || genericBrand) {
+          const isAudio = audioBrand || extension === "m4a" || extension === "m4b" || extension === "aac";
           return {
             type: isAudio ? "audio" : "video",
             format: isAudio ? "m4a" : "mp4",
             mimeType: isAudio ? "audio/mp4" : "video/mp4",
-            confidence: 1,
-            method: "magic",
+            confidence: audioBrand ? 1 : 0.7,
+            method: audioBrand ? "magic" : "extension",
             extension,
           };
         }
@@ -108,8 +136,9 @@ export async function readHeaderBytes(uri: string, length = 32): Promise<Uint8Ar
     if (uri.startsWith("content://") || uri.startsWith("ph://") || uri.startsWith("asset://")) {
       return null;
     }
-    const res = await fetch(uri);
-    if (!res.ok) return null;
+    const isRemote = /^https?:\/\//i.test(uri);
+    const res = await fetch(uri, isRemote ? { headers: { Range: `bytes=0-${Math.max(0, length - 1)}` } } : undefined);
+    if (!res.ok && res.status !== 206) return null;
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf.slice(0, length));
   } catch {

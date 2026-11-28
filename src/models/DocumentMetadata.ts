@@ -1,6 +1,7 @@
 import type { FileInfo } from "./FileInfo";
+import type { MetadataEnvelopeFields } from "./MetadataEnvelope";
 
-export interface DocumentMetadata {
+export interface DocumentMetadata extends MetadataEnvelopeFields {
   type: "document";
   file: FileInfo;
   document: {

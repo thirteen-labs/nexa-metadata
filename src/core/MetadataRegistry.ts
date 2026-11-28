@@ -36,13 +36,14 @@ class Registry {
   }
 
   find(detection: DetectionResult): Parser | null {
-    // Prefer exact format match
-    for (const p of this.parsers) {
-      if (p.canHandle(detection)) return p;
+    // Most recently registered parser wins, so custom parsers can override built-ins.
+    for (let i = this.parsers.length - 1; i >= 0; i--) {
+      if (this.parsers[i].canHandle(detection)) return this.parsers[i];
     }
-    // Fallback: type match
-    for (const p of this.parsers) {
-      if (p.types.includes(detection.type)) return p;
+    // Fallback: only parsers declaring the detected format for this media type.
+    for (let i = this.parsers.length - 1; i >= 0; i--) {
+      const p = this.parsers[i];
+      if (p.types.includes(detection.type) && p.formats.includes(detection.format)) return p;
     }
     return null;
   }

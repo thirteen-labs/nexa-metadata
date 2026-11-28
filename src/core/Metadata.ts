@@ -21,9 +21,15 @@ import { getCapabilities } from "../capabilities/Capabilities";
 import { compareMetadata } from "../management/compare";
 import { mergeMetadata } from "../management/merge";
 import { providerRegistry, lookupWithProvider } from "../providers/types";
+import { registerDefaultProviders } from "../providers";
 import { metadataCache } from "../cache/MetadataCache";
+import type { StreamMetadata } from "../models/StreamMetadata";
+import type { ChapterMetadata } from "../models/ChapterMetadata";
+import type { DerivedMetadata } from "../models/Derived";
 
 registerDefaultParsers();
+// §28 well-known providers are usable out of the box; apps may unregister any of them.
+registerDefaultProviders();
 
 export const Metadata = {
   // ── Identify (§1) ──────────────────────────────────────────────
@@ -43,25 +49,32 @@ export const Metadata = {
 
   /** Raw escape hatch — §23 */
   async raw(uri: string, options?: ReadOptions): Promise<Record<string, any>> {
-    const r: any = await readImpl(uri, { ...options, includeRaw: true });
+    // Bypass cache: a previous shape-reduced read must never hide raw tags.
+    const r: any = await readImpl(uri, { ...options, includeRaw: true, useCache: false });
     return r.raw ?? {};
   },
 
   /** Streams — §9 / §42 */
-  async streams(uri: string, options?: ReadOptions): Promise<any[]> {
+  async streams(uri: string, options?: ReadOptions): Promise<StreamMetadata[]> {
     const r: any = await readImpl(uri, options);
-    if (r.streams) return Array.isArray(r.streams) ? r.streams : [...(r.streams.video ?? []), ...(r.streams.audio ?? []), ...(r.streams.subtitle ?? [])];
-    return r.streamsByType ? [...r.streamsByType.video, ...r.streamsByType.audio, ...r.streamsByType.subtitle] : [];
+    if (Array.isArray(r.streams)) return r.streams;
+    if (r.streamsByType) {
+      return [...(r.streamsByType.video ?? []), ...(r.streamsByType.audio ?? []), ...(r.streamsByType.subtitle ?? [])];
+    }
+    if (r.streams && typeof r.streams === "object") {
+      return [...(r.streams.video ?? []), ...(r.streams.audio ?? []), ...(r.streams.subtitle ?? [])];
+    }
+    return [];
   },
 
   /** Chapters — §12 */
-  async chapters(uri: string, options?: ReadOptions): Promise<any[]> {
+  async chapters(uri: string, options?: ReadOptions): Promise<ChapterMetadata[]> {
     const r: any = await readImpl(uri, options);
     return r.chapters ?? [];
   },
 
   /** Analyze — §26 derived (§42 analyze) */
-  async analyze(uri: string, options?: ReadOptions): Promise<any> {
+  async analyze(uri: string, options?: ReadOptions): Promise<DerivedMetadata> {
     const r: any = await readImpl(uri, { ...options, includeDerived: true });
     return r.derived ?? {};
   },
@@ -73,7 +86,12 @@ export const Metadata = {
    */
   scan(
     uris: string[],
-    options?: ReadOptions & { concurrency?: number; onProgress?: (done: number, total: number) => void }
+    options?: ReadOptions & {
+      concurrency?: number;
+      onProgress?: (done: number, total: number, result?: any) => void;
+      onError?: (uri: string, error: any) => void;
+      signal?: AbortSignal;
+    }
   ): Promise<{ results: MetadataResult[]; errors: { uri: string; error: any }[] }> {
     return readMany(uris, { mode: "fast", useCache: true, ...options });
   },
@@ -153,13 +171,24 @@ export const Metadata = {
   /** Batch read — §33 with progress/cancel/errors/partial results */
   batchRead(
     uris: string[],
-    options?: ReadOptions & { concurrency?: number; onProgress?: (done: number, total: number) => void }
+    options?: ReadOptions & {
+      concurrency?: number;
+      onProgress?: (done: number, total: number, result?: any) => void;
+      onError?: (uri: string, error: any) => void;
+      signal?: AbortSignal;
+    }
   ): Promise<{ results: MetadataResult[]; errors: { uri: string; error: any }[] }> {
-    return batchRead(uris, { readOptions: options, concurrency: options?.concurrency, onProgress: options?.onProgress });
+    return batchRead(uris, {
+      readOptions: options,
+      concurrency: options?.concurrency,
+      onProgress: options?.onProgress as any,
+      onError: options?.onError,
+      signal: options?.signal,
+    });
   },
 
   // ── Hash / Identity (§22) ──────────────────────────────────────
-  async hash(uri: string, options: HashOptions): Promise<string> {
+  async hash(uri: string, options: HashOptions = { algorithm: "sha256" }): Promise<string> {
     const { hash } = await import("../hashing");
     return hash(uri, options);
   },

@@ -104,20 +104,36 @@ export function normalizeLyrics(raw: Record<string, any>): LyricsMetadata | unde
   const sylt = raw["SYLT"] ?? raw["sylt"];
   if (!text && !sylt) return undefined;
   if (sylt && Array.isArray(sylt)) {
+    const toLine = (l: any) => {
+      if (l && typeof l === "object") {
+        return { time: Number(l.time ?? l.timestamp ?? 0) / 1000, text: String(l.text ?? "") };
+      }
+      const str = String(l ?? "");
+      const m = str.match(/^\[(\d+):(\d+)(?:\.(\d+))?\](.*)$/);
+      if (m) {
+        const fraction = m[3] ? parseInt(m[3], 10) / Math.pow(10, m[3].length) : 0;
+        return { time: parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + fraction, text: m[4].trim() };
+      }
+      return { time: 0, text: str };
+    };
+    const lines = sylt.map(toLine);
     return {
-      text: text ?? sylt.map((l: any) => l.text ?? l).join("\n"),
+      text: text ?? lines.map((l) => l.text).join("\n"),
       synchronized: true,
-      lines: sylt.map((l: any) => ({ time: Number(l.time ?? l.timestamp ?? 0) / 1000, text: String(l.text ?? l) })),
+      lines,
       source: "SYLT",
       raw,
     };
   }
   // SYLT may be serialized as string with timestamps [mm:ss.xx] — best-effort parse
   if (typeof sylt === "string" && sylt.includes("[")) {
-    const lines = [...sylt.matchAll(/\[(\d+):(\d+)(?:\.(\d+))?\]([^\n]+)/g)].map(m => ({
-      time: parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + (m[3] ? parseInt(m[3].padEnd(3, "0"), 10) / 1000 : 0),
-      text: m[4].trim(),
-    }));
+    const lines = [...sylt.matchAll(/\[(\d+):(\d+)(?:\.(\d+))?\]([^\n]+)/g)].map(m => {
+      const fraction = m[3] ? parseInt(m[3], 10) / Math.pow(10, m[3].length) : 0;
+      return {
+        time: parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + fraction,
+        text: m[4].trim(),
+      };
+    });
     if (lines.length) return { text, synchronized: true, lines, source: "SYLT", raw };
   }
   return { text, synchronized: false, source: text ? "USLT" : "unknown", raw };

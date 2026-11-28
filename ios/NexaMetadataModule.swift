@@ -42,28 +42,43 @@ public class NexaMetadataModule: Module {
       }
     }
 
-    // §29 transactional write via AVAsset metadata (M4A/MP4) — preserves atomicity
+    // §29 transactional write via AVAsset metadata — preserve unpatched items,
+    // export to temp, then atomically replace the original.
     AsyncFunction("write") { (uri: String, metadata: [String: Any], config: [String: Any]?) -> Void in
       guard let url = Self.resolveURL(uri) else { throw Exception(name: "InvalidURI", description: uri) }
       let preserveTs = config?["preserveTimestamp"] as? Bool ?? false
+      let makeBackup = config?["backup"] as? Bool ?? false
       var originalTs: Date? = nil
       if preserveTs, let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
         originalTs = attrs[.modificationDate] as? Date
       }
       let asset = AVURLAsset(url: url)
-      var items: [AVMutableMetadataItem] = []
-      if let title = metadata["title"] as? String {
-        let it = AVMutableMetadataItem(); it.identifier = .commonIdentifierTitle; it.value = title as NSString; items.append(it)
+      var items = asset.metadata
+      let replace: (AVMetadataIdentifier, Any) -> Void = { identifier, value in
+        items.removeAll { $0.identifier == identifier }
+        let item = AVMutableMetadataItem()
+        item.identifier = identifier
+        item.value = value
+        items.append(item)
       }
-      if let artist = metadata["artist"] as? String {
-        let it = AVMutableMetadataItem(); it.identifier = .commonIdentifierArtist; it.value = artist as NSString; items.append(it)
+      var patched = 0
+      if let v = metadata["title"] as? String { replace(.commonIdentifierTitle, v as NSString); patched += 1 }
+      if let v = metadata["artist"] as? String { replace(.commonIdentifierArtist, v as NSString); patched += 1 }
+      if let v = metadata["album"] as? String { replace(.commonIdentifierAlbumName, v as NSString); patched += 1 }
+      if let v = metadata["genre"] as? String { replace(.commonIdentifierGenre, v as NSString); patched += 1 }
+      if let v = metadata["composer"] as? String { replace(.iTunesMetadataComposer, v as NSString); patched += 1 }
+      if let v = metadata["comment"] as? String { replace(.iTunesMetadataComment, v as NSString); patched += 1 }
+      if let v = metadata["year"] as? Int { replace(.iTunesMetadataYear, NSNumber(value: v)); patched += 1 }
+      else if let v = metadata["year"] as? NSNumber { replace(.iTunesMetadataYear, v); patched += 1 }
+      if let v = metadata["track"] as? Int { replace(.iTunesMetadataTrackNumber, NSNumber(value: v)); patched += 1 }
+      else if let v = metadata["track"] as? NSNumber { replace(.iTunesMetadataTrackNumber, v); patched += 1 }
+      if patched == 0 {
+        throw Exception(name: "UNSUPPORTED_FORMAT", description: "No writable fields for \(url.pathExtension)")
       }
-      if let album = metadata["album"] as? String {
-        let it = AVMutableMetadataItem(); it.identifier = .commonIdentifierAlbumName; it.value = album as NSString; items.append(it)
-      }
-      if items.isEmpty { return }
-      // Export to temp then atomic replace
-      let temp = FileManager.default.temporaryDirectory.appendingPathComponent("nexa_write_\(UUID().uuidString).\(url.pathExtension)")
+
+      let fm = FileManager.default
+      let temp = fm.temporaryDirectory.appendingPathComponent("nexa_write_\(UUID().uuidString).\(url.pathExtension)")
+      defer { try? fm.removeItem(at: temp) }
       guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
         throw Exception(name: "WRITE_FAILED", description: "Cannot create export session")
       }
@@ -75,19 +90,53 @@ public class NexaMetadataModule: Module {
       if session.status != .completed {
         throw Exception(name: "WRITE_FAILED", description: session.error?.localizedDescription ?? "export failed")
       }
-      // Atomic replace
-      let fm = FileManager.default
-      if fm.fileExists(atPath: url.path) { try? fm.removeItem(at: url) }
-      try fm.moveItem(at: temp, to: url)
+      let result = try fm.replaceItemAt(
+        url,
+        withItemAt: temp,
+        backupItemName: makeBackup ? "\(url.lastPathComponent).bak" : nil,
+        options: []
+      )
+      guard result != nil else { throw Exception(name: "WRITE_FAILED", description: "Atomic replace failed") }
       if let ts = originalTs { try? fm.setAttributes([.modificationDate: ts], ofItemAtPath: url.path) }
     }
 
     AsyncFunction("remove") { (uri: String, fields: [String]) -> Void in
-      // For AVFoundation, removal = write with empty values for those keys
-      guard Self.resolveURL(uri) != nil else { throw Exception(name: "InvalidURI", description: uri) }
-      // No-op stub — real delete requires TagLib; we at least clear common keys
-      if fields.contains(where: { $0.lowercased().contains("artwork") }) {
-        // Artwork removal via export with empty artwork
+      guard let url = Self.resolveURL(uri) else { throw Exception(name: "InvalidURI", description: uri) }
+      let requested = Set(fields.map { $0.lowercased() })
+      var removeIds = Set<AVMetadataIdentifier>()
+      if requested.contains("title") { removeIds.insert(.commonIdentifierTitle) }
+      if requested.contains("artist") { removeIds.insert(.commonIdentifierArtist) }
+      if requested.contains("album") { removeIds.insert(.commonIdentifierAlbumName) }
+      if requested.contains("genre") { removeIds.insert(.commonIdentifierGenre) }
+      if requested.contains("composer") { removeIds.insert(.iTunesMetadataComposer) }
+      if requested.contains("comment") { removeIds.insert(.iTunesMetadataComment) }
+      if requested.contains("year") { removeIds.insert(.iTunesMetadataYear) }
+      if requested.contains("track") { removeIds.insert(.iTunesMetadataTrackNumber) }
+      if requested.contains("lyrics") { removeIds.insert(.iTunesMetadataLyrics) }
+      if requested.contains("artwork") { removeIds.insert(.commonIdentifierArtwork) }
+      guard !removeIds.isEmpty else {
+        throw Exception(name: "UNSUPPORTED_FORMAT", description: "No removable fields matched: \(fields.joined(separator: ","))")
+      }
+
+      let asset = AVURLAsset(url: url)
+      let kept = asset.metadata.filter { !removeIds.contains($0.identifier) }
+      let fm = FileManager.default
+      let temp = fm.temporaryDirectory.appendingPathComponent("nexa_remove_\(UUID().uuidString).\(url.pathExtension)")
+      defer { try? fm.removeItem(at: temp) }
+      guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+        throw Exception(name: "WRITE_FAILED", description: "Cannot create export session")
+      }
+      session.metadata = kept
+      session.outputURL = temp
+      session.outputFileType = asset.availableExportFileTypes().first ?? .m4a
+      session.shouldOptimizeForNetworkUse = false
+      await session.export()
+      if session.status != .completed {
+        throw Exception(name: "WRITE_FAILED", description: session.error?.localizedDescription ?? "export failed")
+      }
+      let replaced = try fm.replaceItemAt(url, withItemAt: temp, backupItemName: nil, options: [])
+      guard replaced != nil else {
+        throw Exception(name: "WRITE_FAILED", description: "Atomic replace failed")
       }
     }
 
@@ -96,7 +145,17 @@ public class NexaMetadataModule: Module {
       let remove = options?["remove"] as? [String] ?? []
       let preset = options?["preset"] as? String
       var fields = remove
-      if preset == "privacy" { fields += ["gps","location"] }
+      switch preset {
+      case "privacy": fields += ["gps", "location", "device", "camera"]
+      case "social": fields += ["gps", "location"]
+      case "web": fields += ["gps", "device", "software"]
+      case "clean", "minimal": fields += ["gps", "device", "software", "author", "location", "camera"]
+      default: break
+      }
+      if fields.contains("all") {
+        fields += ["gps", "location", "device", "software", "author", "camera"]
+        fields.removeAll { $0 == "all" }
+      }
       if fields.contains("gps") || fields.contains("location") {
         // Strip GPS via ImageIO for images
         if let uti = UTType(filenameExtension: url.pathExtension), uti.conforms(to: .image) {
@@ -124,11 +183,26 @@ public class NexaMetadataModule: Module {
     AsyncFunction("hash") { (uri: String, options: [String: Any]?) -> String in
       guard let url = Self.resolveURL(uri) else { throw Exception(name: "InvalidURI", description: uri) }
       let algo = (options?["algorithm"] as? String ?? "sha256").lowercased()
-      let limit = options?["limitBytes"] as? Int
-      let data: Data
-      if let d = try? Data(contentsOf: url) {
-        data = limit != nil ? d.prefix(limit!) : d
-      } else { throw Exception(name: "FILE_NOT_FOUND", description: uri) }
+      guard ["sha1", "sha256", "sha512", "md5"].contains(algo) else {
+        throw Exception(name: "INVALID_METADATA", description: "Unsupported hash algorithm: \(algo)")
+      }
+      let limit = (options?["limitBytes"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+      guard let handle = try? FileHandle(forReadingFrom: url) else {
+        throw Exception(name: "FILE_NOT_FOUND", description: uri)
+      }
+      defer { try? handle.close() }
+      var data = Data()
+      var remaining = limit
+      while remaining == nil || remaining! > 0 {
+        guard let chunk = try? handle.read(upToCount: 8192), !chunk.isEmpty else { break }
+        if let left = remaining {
+          let take = min(left, chunk.count)
+          data.append(chunk.prefix(take))
+          remaining = left - take
+        } else {
+          data.append(chunk)
+        }
+      }
       switch algo {
       case "sha1":
         let h = Insecure.SHA1.hash(data: data)
@@ -234,15 +308,29 @@ public class NexaMetadataModule: Module {
   static func detectByMagic(uri: String, ext: String) throws -> [String: Any]? {
     guard let url = resolveURL(uri), let handle = try? FileHandle(forReadingFrom: url) else { return nil }
     defer { try? handle.close() }
-    let data = try handle.readToEnd() ?? handle.readData(ofLength: 32)
+    let data = handle.readData(ofLength: 32)
     let bytes = [UInt8](data.prefix(32))
     guard bytes.count >= 4 else { return nil }
     if bytes[0]==0x49 && bytes[1]==0x44 && bytes[2]==0x33 { return ["type":"audio","format":"mp3","mimeType":"audio/mpeg","confidence":1,"method":"magic","extension":ext] }
     if bytes[0]==0x66 && bytes[1]==0x4c && bytes[2]==0x61 && bytes[3]==0x43 { return ["type":"audio","format":"flac","mimeType":"audio/flac","confidence":1,"method":"magic","extension":ext] }
     if bytes[0]==0x4f && bytes[1]==0x67 && bytes[2]==0x67 && bytes[3]==0x53 { return ["type":"audio","format":"ogg","mimeType":"audio/ogg","confidence":1,"method":"magic","extension":ext] }
-    if bytes.count>=8 && bytes[4]==0x66 && bytes[5]==0x74 && bytes[6]==0x79 && bytes[7]==0x70 {
-      let isAudio = ext=="m4a"||ext=="m4b"
-      return ["type": isAudio ? "audio":"video","format": isAudio ? "m4a":"mp4","mimeType": isAudio ? "audio/mp4":"video/mp4","confidence":1,"method":"magic","extension":ext]
+    if bytes.count>=12 && bytes[4]==0x66 && bytes[5]==0x74 && bytes[6]==0x79 && bytes[7]==0x70 {
+      let brand = String(bytes: bytes[8..<12], encoding: .ascii) ?? ""
+      if ["heic","heix","hevc","hevx"].contains(brand) {
+        return ["type":"image","format":"heic","mimeType":"image/heic","confidence":1,"method":"magic","extension":ext]
+      }
+      if ["mif1","msf1"].contains(brand) {
+        return ["type":"image","format":"heif","mimeType":"image/heif","confidence":1,"method":"magic","extension":ext]
+      }
+      if brand == "avif" || brand == "avis" {
+        return ["type":"image","format":"avif","mimeType":"image/avif","confidence":1,"method":"magic","extension":ext]
+      }
+      if brand == "qt  " {
+        return ["type":"video","format":"mov","mimeType":"video/quicktime","confidence":1,"method":"magic","extension":ext]
+      }
+      let audioBrand = brand == "M4A " || brand == "M4B " || brand == "mp4a"
+      let isAudio = audioBrand || ext=="m4a" || ext=="m4b" || ext=="aac"
+      return ["type": isAudio ? "audio":"video","format": isAudio ? "m4a":"mp4","mimeType": isAudio ? "audio/mp4":"video/mp4","confidence": audioBrand ? 1 : 0.7,"method": audioBrand ? "magic" : "extension","extension":ext]
     }
     if bytes[0]==0xFF && bytes[1]==0xD8 && bytes[2]==0xFF { return ["type":"image","format":"jpeg","mimeType":"image/jpeg","confidence":1,"method":"magic","extension":ext] }
     if bytes[0]==0x89 && bytes[1]==0x50 && bytes[2]==0x4E && bytes[3]==0x47 { return ["type":"image","format":"png","mimeType":"image/png","confidence":1,"method":"magic","extension":ext] }

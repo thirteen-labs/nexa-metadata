@@ -61,13 +61,17 @@ const det = await Metadata.detect(uri);
 ```ts
 Metadata.detect(uri): Promise<DetectionResult>
 Metadata.read(uri, options?): Promise<MetadataResult>
+Metadata.raw(uri, options?): Promise<Record<string, any>> // bypasses cache
 Metadata.write(uri, patch, config?): Promise<void>
 Metadata.remove(uri, fields): Promise<void>
-Metadata.batch(uris, mapper, config?): Promise<void>
+
+Metadata.scan(uris, options?): Promise<{ results, errors }>
+Metadata.batchRead(uris, options?): Promise<{ results, errors }>
+Metadata.batch(uris, mapper, config?): Promise<{ succeeded: string[], failed: { uri, error }[] }>
 
 Metadata.getArtwork(uri, options?): Promise<Artwork[]>
 Metadata.artwork(uri, options?): Promise<Artwork[]> // alias
-Metadata.extractArtwork(uri, options?): Promise<string> // file:// URI
+Metadata.extractArtwork(uri, options?): Promise<string> // always file://
 Metadata.writeArtwork(uri, artworkUri): Promise<void>
 
 // Typed shortcuts
@@ -81,11 +85,20 @@ Metadata.document(uri): Promise<DocumentMetadata>
 
 ```ts
 await Metadata.read(uri, {
-  includeRaw: true,      // default true
-  includeArtwork: true,  // default true
+  mode: "complete",          // "fast" strips artwork/chapters/streams/derived
+  includeRaw: true,          // default true in complete mode
+  includeArtwork: true,      // default true in complete mode
   maxArtwork: 1,
+  includeChapters: true,     // complete mode only by default
+  includeStreams: true,      // complete mode only by default
+  includeSubtitles: true,
+  includeDerived: true,
+  includeHashes: false,      // opt-in identity hash fields
+  useCache: true,
 });
 ```
+
+Cache keys include the read options, so two shapes of the same URI are never conflated. `Metadata.raw()` always bypasses the cache.
 
 ### Write
 
@@ -96,17 +109,29 @@ await Metadata.write(uri, {
   album: "Goodbye & Good Riddance",
   track: 3,
   year: 2024,
+}, {
+  preserveTimestamp: true,
+  backup: true,
+  atomic: true,
 });
 
 await Metadata.writeArtwork(uri, "file:///cache/cover.jpg");
 await Metadata.remove(uri, ["comment", "lyrics"]);
 
-// Batch with concurrency + progress
-await Metadata.batch(files, () => ({ genre: "Hip-Hop" }), {
+// Batch with concurrency + progress; never throws per file.
+const { succeeded, failed } = await Metadata.batch(files, () => ({ genre: "Hip-Hop" }), {
   concurrency: 4,
   onProgress: (done, total) => console.log(`${done}/${total}`),
+  onError: (uri, error) => console.warn(uri, error),
+  signal: controller.signal,
 });
 ```
+
+> **Writing requires the native module.** `Metadata.capabilities().audio.mp3.write`
+> is `false` in Expo Go/web and in Jest. Native write coverage is limited:
+> Android handles common audio tag fields via jaudiotagger; iOS handles common
+> AVFoundation identifiers and rejects patches with no writable fields. Use
+> `Metadata.capabilities()` at runtime before offering edit UI.
 
 ### Artwork pipeline
 
@@ -144,8 +169,11 @@ const fileUri = await Metadata.extractArtwork(uri, { maxSize: 1000, format: "jpe
   type: "video",
   file: { ... },
   video: { duration, width, height, frameRate, bitrate, videoCodec, audioCodec, container },
-  streams: { video: [...], audio: [...], subtitle: [...] },
-  chapters: [{ title, startTime, endTime }],
+  streams: [{ type, codec, width, height, bitrate, language, ... }],
+  streamsByType: { video: [...], audio: [...], subtitle: [...] }, // optional
+  audioTracks: [...],
+  subtitles: [...],
+  chapters: [{ id?, title, start, end?, language? }], // seconds
   raw: { ... }
 }
 ```
@@ -156,10 +184,13 @@ const fileUri = await Metadata.extractArtwork(uri, { maxSize: 1000, format: "jpe
 {
   type: "image",
   file: { ... },
-  image: { width, height, orientation, mimeType },
+  image: { width, height, orientation, mimeType, format },
+  camera: { make, model, lens, ... },
+  location: { latitude, longitude, altitude, ... }, // when available/allowed
+  dates: { dateTime, dateTimeOriginal, ... },
   exif: { make, model, lens, dateTaken, fNumber, iso, focalLength, location, ... },
-  iptc: { ... },
-  xmp: { ... },
+  iptc: { ... }, // native-dependent; may be empty
+  xmp: { ... },  // native-dependent; may be empty
   raw: { ... }
 }
 ```
@@ -170,7 +201,11 @@ const fileUri = await Metadata.extractArtwork(uri, { maxSize: 1000, format: "jpe
 {
   type: "document",
   file: { ... },
-  document: { title, author, creator, subject, keywords, pages, created, modified },
+  document: {
+    title, author, creator, producer, publisher, subject, subjects, keywords,
+    language, identifier, description, pageCount, version, encrypted,
+    creationDate, modificationDate, coverArtwork,
+  },
   raw: { ... }
 }
 ```
@@ -194,52 +229,77 @@ const fileUri = await Metadata.extractArtwork(uri, { maxSize: 1000, format: "jpe
 
 ```ts
 Metadata.read(uri) // accepts:
- // file://
- // content://  (Android MediaStore)
- // ph://       (iOS Photos)
- // asset://
- // https://   (remote — fetches header for magic detection where allowed)
+ // file://     — full support with native module; JS magic detection via fetch
+ // content://  — Android read via ContentResolver; write/hash/artwork paths need file://
+ // ph://       — iOS Photos URI; host app must supply PhotoKit permission/usage string
+ // asset://    — extension fallback only; no dedicated asset loader
+ // https://    — best-effort header detection/fetch; reading full remote files depends on the runtime
 ```
+
+The host app is responsible for URI access grants and platform permissions. The
+bundled config plugin is intentionally a no-op and does not add permissions.
 
 ---
 
-## Native architecture — 1.0.0
+## Architecture — 1.0.0
 
 ```
-React Native — 1.0.0 (66 files, 22 tests, TSC 0)
-    |
-Nexa Metadata JS API  (src/core/Metadata.ts — Identify/Extract/Normalize/Analyze/Manage/Write)
-    |
-    +-- Android (Kotlin) — MediaExtractor per-stream HDR10/HDR10+/HLG/Dolby Vision + PdfRenderer + jaudiotagger + CryptoKit hash
-    |     +-- NexaMetadataDetector.kt  (magic + extension + ContentResolver)
-    |     +-- NexaMetadataParser.kt    (jaudiotagger + MediaExtractor + ExifInterface + PdfRenderer + chapters API28)
-    |     +-- NexaMetadataModule.kt    (Expo Module — transactional write/sanitize/hash/artwork resize)
-    |
-    +-- iOS (Swift) — AVAssetTrack demux + CGPDFDocument + ImageIO XMP/IPTC/GPS
-          +-- AVFoundation  (audio/video duration, artwork, chapters, HDR exhaustive)
-          +-- ImageIO       (EXIF / IPTC / XMP, dimensions)
-          +-- CryptoKit     (SHA-256/512/MD5)
-          +-- UniformTypeIdentifiers (MIME/type)
+React Native / Expo
+  |
+  +-- JS API (src/core/Metadata.ts) — identify, read, normalize, analyze, manage, write
+  |     +-- detection, cache, registry parsers, capabilities, errors, providers
+  |
+  +-- Native bridge (src/core/NativeBridge.ts)
+        |
+        +-- Android (Kotlin): MediaStore/ContentResolver, MediaExtractor,
+        |   ExifInterface, PdfRenderer, jaudiotagger, MessageDigest hashing
+        |
+        +-- iOS (Swift): AVFoundation, ImageIO, PDFKit/CoreGraphics,
+            CryptoKit hashing, UniformTypeIdentifiers
 ```
 
-**Perf (benchmark/scan.bench.ts):** `cache 1k <50ms`, `10k derived <100ms`, `10k magic <100ms`, `10k cold-scan fast <200ms JS` (native 10k MediaStore scan <2s on Pixel 7 — `MediaExtractor` header-only, no full file load, `file://` + `content://` + `ph://`).
+**Verification in this checkout:** `npm run build` is clean and
+`npm test -- --runInBand` passes 10 suites / 51 tests. Kotlin/Swift compilation,
+Expo prebuild autolinking, device runtime behavior and performance were **not**
+validated here — only their static configuration and source-level fixes.
 
-**Providers (src/providers/):** `musicbrainz`/`coverArt`/`tmdb` real HTTP with offline mock fallback, `Metadata.lookup(uri, provider)` (§28).
+**Known limitations**
 
-JS layer is the clean API; native does heavy parsing. For formats the platform APIs don't cover (e.g. full ID3v2.4, Vorbis, APE) we add specialized parsers in `src/formats/`.
+- Writes are native-only and field-limited (Android: common audio tags; iOS: common AVFoundation identifiers). `Metadata.capabilities()` reflects native availability but not per-field parity.
+- `remove()` is now implemented on iOS via metadata export, and Android remains limited to mapped fields. Sanitize presets are mapped on both platforms, but full XMP/IPTC/privacy scrubbing is not guaranteed.
+- Chapter extraction on Android uses undocumented `MediaMetadataRetriever` keys and usually returns `[]`; iOS returns `[]`. Chapters use `start`/`end` in seconds.
+- Fast mode strips the JS result after reading; native readers still do more work than the simulated JS benchmark implies.
+- Image `iptc`/`xmp`, EPUB OPF parsing, and HDR detection remain native/platform-dependent and shallow.
 
-**No `MediaStore` dependency** — pass any URI in, get normalized metadata out.
+**Providers (§28):** `musicbrainz`, `coverart` and `tmdb` are registered automatically
+when the package is imported (also exported as `registerDefaultProviders` for
+explicit/idempotent registration). Live HTTP results are high-confidence; offline
+fallbacks are flagged `mock: true` with low confidence so apps never present them
+as authoritative. Use `Metadata.lookup(uri, providerId, metadata)` after registration.
+
+**Performance:** `benchmark/scan.bench.ts` and `tests/benchmark.test.ts` measure
+simulated JS overhead (extension + derived only, no filesystem/native I/O). They
+are not a real 10k `Metadata.scan()` benchmark.
+
+No `MediaStore` dependency is required — pass any supported URI in and get a
+normalized envelope out.
 
 ---
 
-## Roadmap — 1.0.0 stable ✅
+## Status — 1.0.0
+
+| Area | Status |
+|---|---|
+| JS/TS API contract, options, cache, errors, batch/scan, normalization | Complete — verified by build + tests |
+| Expo module config, version/dependency metadata, native compile blockers | Fixed statically — not device-verified |
+| Native read/write parity, chapters, IPTC/XMP, real 10k scan performance | Partial / unverified — see limitations above |
 
 ```
 v0.1  architecture, native module foundation, TS models, detection, read API        ✅
-v0.2  MP3/ID3, FLAC, M4A/MP4, artwork + audio properties (native complete)         ✅ MediaExtractor/AVAsset per-stream HDR
-v0.3  Video metadata, Image EXIF/IPTC/XMP/GPS, Document metadata                  ✅ PdfRenderer/CGPDFDocument, EPUB OPF/XMP
-v0.4  Metadata writing, artwork writing, batch operations (TagLib/jaudiotagger)  ✅ transactional write + sanitize
-v1.0  Stable API, Android+iOS, Expo module, tests (22), docs, providers, perf   ✅ 10k cold-scan <200ms JS / <2s native (benchmark/scan.bench.ts)
+v0.2  MP3/ID3, FLAC, M4A/MP4, artwork + audio properties                            ✅ (platform-dependent depth)
+v0.3  Video metadata, Image EXIF/GPS, Document metadata                            ✅ (IPTC/XMP/EPUB shallow)
+v0.4  Metadata writing, artwork writing, batch operations                          ✅ (native/field-limited)
+v1.0  Stable JS API, Android+iOS module, docs, providers                           ✅ (native runtime validation pending)
 ```
 
 ---

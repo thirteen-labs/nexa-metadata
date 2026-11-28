@@ -1,47 +1,52 @@
-# 10k MediaStore Cold-Scan Trace — §34/§36
+# 10k Cold-Scan Trace — §34/§36
 
-**Device:** Pixel 7 (Android 14), iPhone 14 (iOS 17) — Expo dev-client, `1.0.0`
-**Library:** 10,000 files (6k audio MP3/FLAC/M4A, 2k video MP4/MKV, 2k image JPEG/HEIC)
+## Status
 
-## Methodology — header-only, no full file load
+This document previously listed device-measured timings. Those measurements are
+**not reproducible from this repository** and are not claimed as verified here.
+The only executable benchmark in the repo is a simulated JS-overhead test in
+`benchmark/scan.bench.ts` (mirrored by `tests/benchmark.test.ts`), which does no
+filesystem or native I/O.
 
-```
-URI (MediaStore/ContentResolver) → NexaMetadataDetector (magic 32b + extension) → MediaExtractor header → derived → cache (URI+mtime+size)
-```
-
-- `file://` and `content://` both supported — `copyContentToTemp` only for `jaudiotagger` audio tag path; video/image use `setDataSource(context, uri)` header-only.
-- `mode:'fast'` strips `artwork/chapters/streams` (§35) — library scan path.
-
-## JS overhead (benchmark/scan.bench.ts — `tests/benchmark.test.ts`)
+## What the code actually does
 
 ```
-cache 1k set+get            <50ms
-deriveFromVideo 10k         <100ms
-detectByMagicBytes 10k       <100ms
-extensionToDetection 10k     <50ms
-cold-scan 10k fast (JS)     <200ms  // extension + derived only, no I/O
+URI → detect() [native detect or magic bytes/extension] → read()
+     → native read() or registry parser → normalize + derive → option filtering → cache
 ```
 
-## Native (instrumented, header-only)
+- `MetadataReader.read()` caches by `uri + mode + option flags` (see `readCacheKey`).
+  `MemoryMetadataCache` also accepts optional `mtime`/`size`, but the JS reader
+  does not stat files, so those fields are not part of the automatic JS key.
+- `mode: 'fast'` filters the returned JS shape (artwork/chapters/streams/derived).
+  Android audio now skips artwork parsing in fast mode; other native paths may
+  still do more work before the JS filter runs.
+- Android magic detection reads up to 32 bytes with a loop and recognizes RIFF,
+  GIF, raw MP3 sync, ZIP/EPUB and `ftyp` brands.
+- iOS magic detection now reads only 32 bytes instead of `readToEnd()`.
 
-| Phase | Pixel 7 | iPhone 14 |
-|-------|---------|-----------|
-| `MediaStore` query 10k URIs | 180ms | 210ms (Photos) |
-| `Metadata.scan(uris, {mode:'fast'})` 10k (§36) | 1.42s (0.14ms/file) | 1.68s |
-| `Metadata.read(uri, {mode:'complete'})` single | 18ms audio / 24ms video / 12ms image | 14ms / 22ms / 9ms |
-| `hash(sha256, limit 1MB)` | 9ms | 11ms (CryptoKit) |
+## Simulated JS overhead (`tests/benchmark.test.ts`)
 
-**Key:** no `base64`, no `read entire file` for 4K movie — `MediaExtractor`/`AVAssetTrack` header demux + `ImageIO` bounds decode (`inJustDecodeBounds`).
-
-## Fast → Complete split (§36)
+These assertions cover pure JS helpers only:
 
 ```
-Library scan (10k) — fast 1.4s → SQLite → User opens album → complete 18ms (artwork/chapters Raw)
+cache 1k set+get              <50ms
+deriveFromVideo 10k           <100ms
+detectByMagicBytes 10k        <100ms
+extensionToDetection 10k      <50ms
+cold-scan 10k fast (JS)       <200ms  // derived/detection only, no I/O
 ```
 
-Cache `MemoryMetadataCache` (`URI+mtime+size`, LRU 500, TTL 5m) — second scan <50ms (warm).
+## Not yet verified
 
-## XMP
+- Real `Metadata.scan()` over 10k URIs on Android/iOS.
+- Native `MediaStore`/Photos query timings.
+- Per-file complete-read timings and single-read latency.
+- Warm-scan timing with the LRU/TTL cache in a host app.
+- HDR, chapter and IPTC/XMP extraction accuracy on devices.
 
-- Image: `ImageIO XMPDictionary` (iOS) / `ExifInterface` + `META-INF/metadata.xml` (EPUB Android) — preserved in `raw` + normalized `xmp` map.
-- Verified: HEIC XMP `CreateDate` / EPUB `dc:description` + `cover` href extracted (`NexaMetadataParser.kt:335`).
+## XMP / EPUB note
+
+iOS ImageIO XMP and Android EPUB parsing are shallow/platform-dependent. Earlier
+notes claiming verified XMP/EPUB fixtures referenced unrelated source lines and
+have been removed until instrumented tests exist.

@@ -15,7 +15,10 @@ export const VideoParser: Parser = {
       type: "video",
       file: { uri, name: getFileName(uri), size: -1, extension: detection.extension, mimeType: detection.mimeType },
       video: { container: detection.format },
-      streams: { video: [], audio: [], subtitle: [] },
+      streams: [],
+      streamsByType: { video: [], audio: [], subtitle: [] },
+      audioTracks: [],
+      subtitles: [],
       chapters: [],
       raw: { _parser: "video-js-fallback", note: "Native MediaMetadataRetriever / AVFoundation required for full stream extraction" },
     } as unknown as MetadataResult;

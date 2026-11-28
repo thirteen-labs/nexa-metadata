@@ -15,6 +15,12 @@
        Parser.kt         UniformTypeIdentifiers
 ```
 
-`src/` = `core/` (MetadataReader/Writer/Registry/Cache) + `models/` (§3-§26) + `normalization/` (§24) + `analysis/` + `capabilities/` + `hashing/` + `providers/` + `management/` + `artwork/` + `lyrics/` + `formats/` (+ `android/`, `ios/`).
+`src/` = `core/` (Metadata/Reader/Writer/Registry/NativeBridge) + `cache/` +
+`models/` (§3-§26) + `normalization/` (§24) + `analysis/` + `capabilities/` +
+`errors/` + `hashing/` + `providers/` + `management/` + `artwork/` + `lyrics/` +
+`formats/`. Native sources live in the repo-root `android/` and `ios/` directories.
 
-Offline-first, native-backed, format-aware, normalized, extensible (§28 providers opt-in).
+The JS layer owns the public contract, option handling, normalization, caching and
+error wrapping. Native modules own heavy parsing/writing. This split lets Expo Go
+and web use the same API with a reduced JS fallback. Providers are registered at
+import time and can be unregistered/replaced through `providerRegistry`.

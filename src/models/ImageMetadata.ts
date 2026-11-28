@@ -1,4 +1,5 @@
 import type { FileInfo } from "./FileInfo";
+import type { MetadataEnvelopeFields } from "./MetadataEnvelope";
 
 export interface LocationInfo {
   latitude: number;
@@ -48,13 +49,13 @@ export interface ImageDates {
   original?: string;
 }
 
-export interface ImageMetadata {
+export interface ImageMetadata extends MetadataEnvelopeFields {
   type: "image";
   file: FileInfo;
   image: ImageTechnical;
-  camera: CameraInfo;
+  camera?: CameraInfo;
   location?: LocationInfo;
-  dates: ImageDates;
+  dates?: ImageDates;
   exif: Record<string, any>; // normalized EXIF subset + legacy
   iptc?: Record<string, any>;
   xmp?: Record<string, any>;

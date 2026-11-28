@@ -7,6 +7,10 @@ import { getNativeModule, isNativeAvailable } from "./NativeBridge";
 import { MetadataRegistry } from "./MetadataRegistry";
 import { metadataCache } from "../cache/MetadataCache";
 import { deriveFromAudio, deriveFromVideo } from "../analysis/DerivedAnalyzer";
+import { normalizeCommon, normalizeIdentifiers, normalizeLoudness, normalizeLyrics } from "../normalization/MetadataNormalizer";
+import { MetadataError, classifyErrorCode, safeCallback, wrapError } from "../errors/MetadataError";
+
+const FATAL_READ_CODES = new Set(["FILE_NOT_FOUND", "INVALID_URI", "PERMISSION_DENIED"]);
 
 /**
  * Detection — §1 Identify
@@ -20,7 +24,9 @@ export async function detect(uri: string): Promise<DetectionResult> {
       const native = getNativeModule()!;
       const result = await native.detect(uri);
       if (result) return result;
-    } catch {}
+    } catch {
+      // Fall through to JS detection.
+    }
   }
   const extFallback = ext ? extensionToDetection(ext) : null;
   const header = await readHeaderBytes(uri, 32);
@@ -33,7 +39,7 @@ export async function detect(uri: string): Promise<DetectionResult> {
 
 /**
  * Read — §35 streaming / §36 scan mode / §37 caching
- * 1) cache check (URI + mtime+size key when available)
+ * 1) cache check (option-aware key)
  * 2) detect
  * 3) native (full) with mode fast|complete
  * 4) registry parsers
@@ -42,72 +48,173 @@ export async function detect(uri: string): Promise<DetectionResult> {
 export async function read(uri: string, options: ReadOptions = {}): Promise<MetadataResult> {
   const mode = options.mode ?? "complete";
   const useCache = options.useCache ?? true;
-
-  // Cheap cache key via file size/mtime if native can provide quickly — for JS fallback we just key by uri+mode
-  const cacheKeyUri = `${uri}::${mode}`;
+  const cacheKeyUri = readCacheKey(uri, { ...options, mode });
   if (useCache) {
     const cached = metadataCache.get<MetadataResult>(cacheKeyUri);
     if (cached) return cached;
   }
 
+  const warnings: string[] = [];
   const detection = await detect(uri);
+  let resolved: any = null;
 
-  // Native path — respects includeRaw, mode, etc.
+  // Native path — options are normalized here too (native may ignore some flags).
   if (isNativeAvailable()) {
     try {
       const native = getNativeModule()!;
       const result = await native.read(uri, options);
-      if (result) {
-        const enriched = enrichWithDerived(result, options);
-        if (useCache) metadataCache.set(cacheKeyUri, enriched);
-        return enriched;
+      if (result) resolved = result;
+    } catch (e) {
+      const code = classifyErrorCode(e);
+      if (FATAL_READ_CODES.has(code)) throw wrapError(e, code, uri);
+      warnings.push(`native read failed: ${errorText(e)}`);
+    }
+  }
+
+  // Registry parsers — JS fallback for Expo Go / Web.
+  if (!resolved) {
+    const parser = MetadataRegistry.find(detection);
+    if (parser) {
+      try {
+        resolved = await parser.read(uri, detection, options);
+        if (!resolved) warnings.push(`parser ${parser.id} returned no result`);
+      } catch (e) {
+        const code = classifyErrorCode(e);
+        if (FATAL_READ_CODES.has(code)) throw wrapError(e, code, uri);
+        warnings.push(`parser ${parser.id} failed: ${errorText(e)}`);
       }
-    } catch (e) {
-      console.warn("[nexa-metadata] native read failed, falling back to JS:", e);
     }
   }
 
-  const parser = MetadataRegistry.find(detection);
-  if (parser) {
-    try {
-      const r = await parser.read(uri, detection, options);
-      const enriched = enrichWithDerived(r, options);
-      // §23 raw preservation — already in r; ensure includeRaw:false strips if requested
-      const finalRes = options.includeRaw === false ? { ...enriched, raw: undefined } as any : enriched;
-      // §35 fast mode: strip heavy fields
-      const stripped = mode === "fast" ? stripForFastMode(finalRes, options) : finalRes;
-      if (useCache) metadataCache.set(cacheKeyUri, stripped);
-      return stripped;
-    } catch (e) {
-      console.warn(`[nexa-metadata] parser ${parser.id} failed:`, e);
-    }
+  if (!resolved) {
+    resolved = {
+      type: detection.type === "unknown" ? "unknown" : detection.type,
+      file: {
+        uri,
+        name: getFileName(uri),
+        size: -1,
+        extension: detection.extension || getExtension(uri),
+        mimeType: detection.mimeType,
+      },
+      identity: { mime: detection.mimeType, extension: detection.extension, detectedFormat: detection.format },
+      common: {},
+      artwork: [],
+      streams: [],
+      chapters: [],
+      derived: {},
+      raw: { _fallback: true, detection },
+    };
+    if (!warnings.length) warnings.push("fallback stub — no native module or parser available");
   }
 
-  const stub: any = {
-    type: detection.type === "unknown" ? "unknown" : detection.type,
-    file: {
-      uri,
-      name: getFileName(uri),
-      size: -1,
-      extension: detection.extension || getExtension(uri),
-      mimeType: detection.mimeType,
-    },
-    identity: { mime: detection.mimeType, extension: detection.extension, detectedFormat: detection.format },
-    common: {},
-    artwork: [],
-    streams: [],
-    chapters: [],
-    derived: {},
-    warnings: ["fallback stub — native module unavailable"],
-    sources: {},
-    raw: { _fallback: true, detection },
-  };
-  const enriched = enrichWithDerived(stub, options);
-  if (useCache) metadataCache.set(cacheKeyUri, enriched);
-  return enriched as unknown as MetadataResult;
+  const enriched = enrichWithDerived(shallowClone(resolved), options);
+  if (warnings.length) enriched.warnings = [...(Array.isArray(enriched.warnings) ? enriched.warnings : []), ...warnings];
+  const finalResult = applyReadOptions(enriched, { ...options, mode });
+  if (useCache) metadataCache.set(cacheKeyUri, finalResult);
+  return finalResult as MetadataResult;
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function shallowClone<T>(value: T): T {
+  if (Array.isArray(value)) return [...value] as unknown as T;
+  if (value && typeof value === "object") return { ...(value as any) } as T;
+  return value;
+}
+
+/** Cache key must include every option that changes the returned shape. */
+export function readCacheKey(uri: string, options: ReadOptions = {}): string {
+  const mode = options.mode ?? "complete";
+  const flags = [
+    `raw=${options.includeRaw !== false}`,
+    `art=${options.includeArtwork !== false}`,
+    `max=${options.maxArtwork ?? -1}`,
+    `chap=${options.includeChapters === true}`,
+    `streams=${options.includeStreams === true}`,
+    `subs=${options.includeSubtitles !== false}`,
+    `derived=${options.includeDerived !== false}`,
+    `hashes=${options.includeHashes === true}`,
+  ].join(",");
+  return `${uri}::${mode}::${flags}`;
+}
+
+/**
+ * Single source of truth for read-shape filtering. Applied to native results,
+ * parser results and the fallback stub so `includeRaw:false` / `maxArtwork`
+ * behave identically everywhere.
+ */
+export function applyReadOptions(result: any, options: ReadOptions): any {
+  const out = shallowClone(result) ?? {};
+  const fast = (options.mode ?? "complete") === "fast";
+  const wants = (key: "includeRaw" | "includeArtwork" | "includeChapters" | "includeStreams") =>
+    options[key] === true || (!fast && options[key] !== false);
+
+  if (!wants("includeArtwork") || !Array.isArray(out.artwork)) out.artwork = [];
+  if (Number.isFinite(options.maxArtwork)) {
+    out.artwork = out.artwork.slice(0, Math.max(0, Math.floor(options.maxArtwork!)));
+  }
+  if (!wants("includeRaw")) delete out.raw;
+
+  if (!wants("includeChapters") || !Array.isArray(out.chapters)) out.chapters = [];
+  // Some native/parser results only provide streamsByType; flatten it into the
+  // canonical array before honoring includeStreams/includeSubtitles.
+  if (!Array.isArray(out.streams)) {
+    const byType = out.streamsByType ?? out.streams;
+    out.streams = byType && typeof byType === "object"
+      ? [...(byType.video ?? []), ...(byType.audio ?? []), ...(byType.subtitle ?? [])]
+      : [];
+  }
+  if (!wants("includeStreams")) {
+    out.streams = [];
+    if (out.streamsByType) out.streamsByType = { video: [], audio: [], subtitle: [] };
+  }
+  if (options.includeSubtitles === false) {
+    if (out.streamsByType) out.streamsByType.subtitle = [];
+    out.streams = out.streams.filter((s: any) => s?.type !== "subtitle");
+  }
+  if (options.includeDerived === false) out.derived = {};
+  if (!options.includeHashes && out.identity) {
+    const identity = { ...out.identity };
+    delete identity.hash;
+    delete identity.md5;
+    delete identity.sha1;
+    delete identity.sha256;
+    delete identity.sha512;
+    out.identity = identity;
+  }
+  return out;
 }
 
 function enrichWithDerived(result: any, options: ReadOptions): any {
+  if (!result) return result;
+
+  // §3/§5/§7/§24 — fill normalized fields from raw tags when the platform
+  // parser did not already provide them. Existing values always win.
+  if (result.raw && typeof result.raw === "object") {
+    const raw = result.raw as Record<string, any>;
+    const fill = (target: any, values: Record<string, any>) => {
+      for (const [key, value] of Object.entries(values)) {
+        if (value != null && value !== "" && (target[key] == null || target[key] === "")) target[key] = value;
+      }
+    };
+    const normalizedCommon = normalizeCommon(raw);
+    if (!result.common || typeof result.common !== "object") result.common = {};
+    fill(result.common, normalizedCommon);
+    if (result.type === "audio") {
+      const loudness = normalizeLoudness(raw);
+      const identifiers = normalizeIdentifiers(raw);
+      // §5/§3 live at the top level on AudioMetadata (§43 envelope), not inside audio.
+      if (loudness && !result.loudness) result.loudness = loudness;
+      if (identifiers && !result.identifiers) result.identifiers = identifiers;
+    }
+    if (!result.lyrics) {
+      const lyrics = normalizeLyrics(raw);
+      if (lyrics) result.lyrics = lyrics;
+    }
+  }
+
   if (options.includeDerived === false) return result;
   try {
     if (result.type === "video" && result.video) {
@@ -120,46 +227,58 @@ function enrichWithDerived(result: any, options: ReadOptions): any {
       const d = deriveFromVideo(result.image.width, result.image.height, undefined, undefined, undefined);
       result.derived = { ...(result.derived ?? {}), ...d };
     }
-  } catch {}
-  return result;
-}
-
-function stripForFastMode(result: any, options: ReadOptions): any {
-  if (options.includeArtwork === false) result.artwork = [];
-  if (!options.includeChapters) result.chapters = [];
-  if (!options.includeStreams && result.streams) {
-    // keep empty for fast
-    result.streams = [];
-    if (result.streamsByType) result.streamsByType = { video: [], audio: [], subtitle: [] };
+  } catch {
+    // Derived values are best-effort.
   }
-  // keep raw only if explicitly requested
-  if (options.includeRaw === false) delete result.raw;
   return result;
 }
 
-// Convenience exported for scan
+// Convenience exported for scan — never throws per file (§38).
 export async function readMany(
   uris: string[],
-  options: ReadOptions & { concurrency?: number; onProgress?: (done: number, total: number, result?: any) => void; onError?: (uri: string, error: any) => void } = {}
+  options: ReadOptions & {
+    concurrency?: number;
+    onProgress?: (done: number, total: number, result?: any) => void;
+    onError?: (uri: string, error: any) => void;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<{ results: MetadataResult[]; errors: { uri: string; error: any }[] }> {
-  const concurrency = options.concurrency ?? 4;
+  const concurrency = Math.max(1, Math.min(Math.floor(options.concurrency ?? 4), Math.max(1, uris.length)));
   const results: MetadataResult[] = [];
   const errors: { uri: string; error: any }[] = [];
   let done = 0;
+  let aborted = false;
   const queue = [...uris];
-  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-    while (queue.length) {
+
+  const record = (uri: string, error?: any) => {
+    done++;
+    if (error) {
+      errors.push({ uri, error });
+      safeCallback(options.onError, uri, error);
+    }
+    safeCallback(options.onProgress, done, uris.length, error ? undefined : results[results.length - 1]);
+  };
+  const cancelled = (uri: string) =>
+    new MetadataError({ code: "CANCELLED", message: "[nexa-metadata] scan cancelled", recoverable: false, uri });
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (queue.length && !aborted) {
+      if (options.signal?.aborted) {
+        aborted = true;
+        while (queue.length) {
+          const remaining = queue.shift()!;
+          record(remaining, cancelled(remaining));
+        }
+        break;
+      }
       const uri = queue.shift()!;
       try {
+        if (options.signal?.aborted) throw cancelled(uri);
         const r = await read(uri, options);
         results.push(r);
-        done++;
-        options.onProgress?.(done, uris.length, r);
+        record(uri);
       } catch (e) {
-        errors.push({ uri, error: e });
-        done++;
-        options.onError?.(uri, e);
-        options.onProgress?.(done, uris.length, undefined);
+        record(uri, wrapError(e, classifyErrorCode(e, "READ_FAILED"), uri));
       }
     }
   });

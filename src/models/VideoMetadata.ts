@@ -1,6 +1,7 @@
 import type { FileInfo } from "./FileInfo";
 import type { ChapterMetadata } from "./ChapterMetadata";
 import type { StreamMetadata } from "./StreamMetadata";
+import type { MetadataEnvelopeFields } from "./MetadataEnvelope";
 
 export interface VideoTechnical {
   container?: string;
@@ -23,7 +24,7 @@ export interface VideoTechnical {
   bitDepth?: number; // 8,10,12
 }
 
-export interface VideoMetadata {
+export interface VideoMetadata extends MetadataEnvelopeFields {
   type: "video";
   file: FileInfo;
   video: VideoTechnical;
@@ -34,9 +35,9 @@ export interface VideoMetadata {
     audio: StreamMetadata[];
     subtitle: StreamMetadata[];
   };
-  audioTracks: StreamMetadata[];
-  subtitles: StreamMetadata[];
-  chapters: ChapterMetadata[];
+  audioTracks?: StreamMetadata[];
+  subtitles?: StreamMetadata[];
+  chapters?: ChapterMetadata[];
   raw?: Record<string, any>;
 }
 

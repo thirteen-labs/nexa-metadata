@@ -23,21 +23,32 @@ export class MemoryMetadataCache {
       this.map.delete(key);
       return undefined;
     }
+    // Refresh recency — make eviction a real LRU, not FIFO.
+    this.map.delete(key);
+    this.map.set(key, entry);
     return entry.value as T;
   }
 
   set<T>(uri: string, value: T, mtime?: string | number, size?: number): void {
+    const key = this.makeKey(uri, mtime, size);
+    // Re-insert so updates count as recently used and cannot evict another entry.
+    if (this.map.has(key)) this.map.delete(key);
     if (this.map.size >= this.maxEntries) {
       const first = this.map.keys().next().value;
       if (first) this.map.delete(first);
     }
-    const key = this.makeKey(uri, mtime, size);
     this.map.set(key, { value, key, expiresAt: Date.now() + this.ttlMs });
   }
 
   invalidate(uri?: string): void {
-    if (!uri) this.map.clear();
-    else for (const k of [...this.map.keys()]) if (k.startsWith(uri)) this.map.delete(k);
+    if (!uri) {
+      this.map.clear();
+      return;
+    }
+    const prefix = `${uri}::`;
+    for (const k of [...this.map.keys()]) {
+      if (k === uri || k.startsWith(prefix)) this.map.delete(k);
+    }
   }
 }
 

@@ -8,6 +8,9 @@ import type { CommonMetadata } from "./CommonMetadata";
 import type { Artwork } from "./Artwork";
 import type { DerivedMetadata } from "./Derived";
 import type { MetadataSources } from "./Confidence";
+import type { MetadataEnvelopeFields } from "./MetadataEnvelope";
+
+export type { MetadataEnvelopeFields } from "./MetadataEnvelope";
 
 export type MetadataType = "audio" | "video" | "image" | "document" | "book" | "archive" | "font" | "application" | "generic" | "unknown";
 
@@ -18,7 +21,7 @@ export type MetadataResult =
   | DocumentMetadata
   | UnknownMetadata;
 
-export interface UnknownMetadata {
+export interface UnknownMetadata extends MetadataEnvelopeFields {
   type: "unknown";
   file: FileInfo;
   common: CommonMetadata;

@@ -17,11 +17,12 @@ export const coverArtProvider: MetadataProvider = {
     const liveUrl = await fetchCoverArt(releaseId);
     return {
       provider: "coverart",
-      confidence: liveUrl ? 0.95 : 0.9,
+      confidence: liveUrl ? 0.95 : 0.4,
       data: {
         releaseId,
         artworkUrl: liveUrl ?? `https://coverartarchive.org/release/${releaseId}/front-500`,
         source: "coverartarchive",
+        mock: !liveUrl,
       },
     };
   },

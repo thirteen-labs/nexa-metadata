@@ -21,14 +21,19 @@ export function mergeMetadata(primary: any, secondary: any): any {
       result[section] = merge(primary[section] ?? {}, secondary[section] ?? {});
     }
   }
-  // artwork concat unique
+  // artwork concat unique — use a composite key so entries without uri/data
+  // are not all treated as the same item.
   if (secondary.artwork?.length) {
-    const existing = new Set((primary.artwork ?? []).map((a: any) => a.uri ?? a.data));
-    result.artwork = [...(primary.artwork ?? []), ...secondary.artwork.filter((a: any) => !existing.has(a.uri ?? a.data))];
+    const artworkKey = (a: any) => `${a?.uri ?? ""}::${a?.data ?? ""}::${JSON.stringify(a ?? null)}`;
+    const existing = new Set((primary.artwork ?? []).map(artworkKey));
+    result.artwork = [
+      ...(primary.artwork ?? []),
+      ...secondary.artwork.filter((a: any) => !existing.has(artworkKey(a))),
+    ];
   }
-  // identifiers, loudness, lyrics Fill
+  // identifiers, loudness, lyrics Fill — clone to avoid shared references.
   for (const k of ["identifiers", "loudness", "lyrics"]) {
-    if (!result[k] && secondary[k]) result[k] = secondary[k];
+    if (!result[k] && secondary[k]) result[k] = JSON.parse(JSON.stringify(secondary[k]));
   }
   return result;
 }

@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
@@ -44,6 +45,8 @@ object NexaMetadataParser {
   }
 
   private fun readAudio(context: Context, uriString: String, detection: DetectionResult, options: Map<String, Any?>?): Map<String, Any?> {
+    val fast = (options?.get("mode") as? String) == "fast"
+    val includeArtwork = options?.get("includeArtwork") as? Boolean ?: !fast
     val fileInfo = buildFileInfo(context, uriString, detection)
     val common = mutableMapOf<String, Any?>()
     val audioProps = mutableMapOf<String, Any?>()
@@ -118,19 +121,21 @@ object NexaMetadataParser {
             raw["format"] = audioFile.audioHeader.format
           } catch (_: Exception) {}
 
-          // Artwork — all artworks, not just first §6
-          val arts = tag.artworkList
-          arts.forEachIndexed { idx, art ->
-            val cached = cacheArtwork(context, art.binaryData, art.mimeType)
-            val dims = getImageDimensions(art.binaryData)
-            artwork.add(mapOf(
-              "type" to when (idx) { 0 -> "front" else -> "other" },
-              "mimeType" to (art.mimeType ?: "image/jpeg"),
-              "uri" to cached,
-              "width" to dims.first,
-              "height" to dims.second,
-              "description" to art.description
-            ))
+          // Artwork — all artworks, not just first §6. Skipped in fast scans.
+          if (includeArtwork) {
+            val arts = tag.artworkList
+            arts.forEachIndexed { idx, art ->
+              val cached = cacheArtwork(context, art.binaryData, art.mimeType)
+              val dims = getImageDimensions(art.binaryData)
+              artwork.add(mapOf(
+                "type" to when (idx) { 0 -> "front" else -> "other" },
+                "mimeType" to (art.mimeType ?: "image/jpeg"),
+                "uri" to cached,
+                "width" to dims.first,
+                "height" to dims.second,
+                "description" to art.description
+              ))
+            }
           }
         }
         val header = audioFile.audioHeader
@@ -141,7 +146,6 @@ object NexaMetadataParser {
         audioProps["bitsPerSample"] = header.bitsPerSample.takeIf { it > 0 }
         audioProps["codec"] = detection.format
         audioProps["codecProfile"] = header.format
-        audioProps["encoder"] = header.encoder
         audioProps["lossless"] = detection.format == "flac" || detection.format == "wav" || detection.format == "ape" || detection.format == "wv" || header.isLossless
         // Bitrate mode heuristic
         audioProps["bitrateMode"] = if (header.isVariableBitRate) "vbr" else "cbr"
@@ -215,6 +219,7 @@ object NexaMetadataParser {
     return try {
       context.contentResolver.openInputStream(uri)?.use { input ->
         val temp = File.createTempFile("nexa_", ".tmp", context.cacheDir)
+        temp.deleteOnExit()
         temp.outputStream().use { out -> input.copyTo(out) }
         temp
       }
@@ -323,9 +328,11 @@ object NexaMetadataParser {
 
     val chapters = extractChapters(context, Uri.parse(uriString))
 
-    val derived = if (video["width"] != null) mapOf(
-      "aspectRatio" to ((video["width"] as Int).toDouble() / (video["height"] as Int).toDouble()),
-      "resolutionClass" to resolutionClass(video["width"] as Int, video["height"] as Int),
+    val vw = video["width"] as? Int
+    val vh = video["height"] as? Int
+    val derived = if (vw != null && vh != null && vh != 0) mapOf(
+      "aspectRatio" to vw.toDouble() / vh.toDouble(),
+      "resolutionClass" to resolutionClass(vw, vh),
       "isHDR" to (video["hdr"] != "SDR" && video["hdr"] != null)
     ) else emptyMap()
 
@@ -378,21 +385,26 @@ object NexaMetadataParser {
   }
 
   private fun extractChapters(context: Context, uri: Uri): List<Map<String, Any?>> {
-    // API 28+ MediaMetadataRetriever supports chapter count via hidden keys; best-effort
-    return try {
-      val mmr = MediaMetadataRetriever()
+    // Best-effort: undocumented MediaMetadataRetriever chapter keys are not
+    // available on every API level/device, so an empty list is normal.
+    val mmr = MediaMetadataRetriever()
+    try {
       mmr.setDataSource(context, uri)
-      // METADATA_KEY_CHAPTER_COUNT is API 28 hidden, try via reflection / string key
-      val countStr = try { mmr.extractMetadata(100 /*METADATA_KEY_CHAPTER_COUNT*/) } catch (_: Exception) { null }
+      val countStr = try { mmr.extractMetadata(100 /* METADATA_KEY_CHAPTER_COUNT */) } catch (_: Exception) { null }
       val count = countStr?.toIntOrNull() ?: 0
-      if (count > 0) {
-        (1..count).mapNotNull { idx ->
-          val title = try { mmr.extractMetadata(101 + idx) } catch (_: Exception) { null }
-          val start = try { mmr.extractMetadata(200 + idx) } catch (_: Exception) { null }
-          if (title != null || start != null) mapOf("id" to idx, "title" to (title ?: "Chapter $idx"), "start" to (start?.toLongOrNull()?.div(1000.0) ?: (idx - 1) * 60.0)) else null
-        }
-      } else emptyList()
-    } catch (_: Exception) { emptyList() }
+      if (count <= 0) return emptyList()
+      return (1..count).mapNotNull { idx ->
+        val title = try { mmr.extractMetadata(101 + idx) } catch (_: Exception) { null }
+        val start = try { mmr.extractMetadata(200 + idx) } catch (_: Exception) { null }
+        if (title != null || start != null) {
+          mapOf("id" to idx, "title" to (title ?: "Chapter $idx"), "start" to (start?.toLongOrNull()?.div(1000.0) ?: (idx - 1) * 60.0))
+        } else null
+      }
+    } catch (_: Exception) {
+      return emptyList()
+    } finally {
+      try { mmr.release() } catch (_: Exception) {}
+    }
   }
 
   private fun resolutionClass(w: Int, h: Int): String {
@@ -545,7 +557,14 @@ object NexaMetadataParser {
       "common" to emptyMap<String, Any?>(),
       "artwork" to emptyList<Any>(),
       "warnings" to listOf("unsupported format"),
-      "raw" to mapOf("detection" to detection)
+      "raw" to mapOf("detection" to mapOf(
+        "type" to detection.type,
+        "format" to detection.format,
+        "mimeType" to detection.mimeType,
+        "confidence" to detection.confidence,
+        "method" to detection.method,
+        "extension" to detection.extension
+      ))
     )
   }
 

@@ -32,21 +32,22 @@ export const musicbrainzProvider: MetadataProvider = {
     if (live) {
       return { provider: "musicbrainz", confidence: 0.95, data: { ...live, source: "musicbrainz", query } };
     }
-    // Offline deterministic mock (tests / offline demo)
+    // Offline deterministic mock — clearly marked so apps never present it as authoritative.
     return {
       provider: "musicbrainz",
-      confidence: 0.85,
+      confidence: 0.45,
       data: {
         recordingId: `mb-rec-${title.toLowerCase().replace(/\W+/g, "-")}`,
         artistId: `mb-art-${artist.toLowerCase().replace(/\W+/g, "-")}`,
         source: "musicbrainz",
         query,
+        mock: true,
       },
     };
   },
   async search(query: string): Promise<ProviderResult[]> {
     const live = await fetchMusicBrainz(query);
     if (live) return [{ provider: "musicbrainz", confidence: 0.95, data: live }];
-    return [{ provider: "musicbrainz", confidence: 0.7, data: { query, recordingId: `mb-search-${query.replace(/\W+/g, "-")}` } }];
+    return [{ provider: "musicbrainz", confidence: 0.4, data: { query, recordingId: `mb-search-${query.replace(/\W+/g, "-")}`, mock: true } }];
   },
 };

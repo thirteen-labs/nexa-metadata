@@ -1,5 +1,33 @@
 # Changelog
 
+> The 1.0.0 entry below records the original release claims. See **Unreleased**
+> for the post-release audit corrections and the current verified status.
+
+## Unreleased — post-1.0.0 audit (2026-11-28)
+
+- **JS/TS behavior**
+  - Read options now participate in cache keys; shape-reduced reads no longer poison full reads. `Metadata.raw()` bypasses cache.
+  - Normalizers are wired into `read()`; `common`, top-level `loudness`/`identifiers` and `lyrics` are filled from raw tags without overwriting native values.
+  - `readMany`/`scan`/`batchRead` normalize per-file errors to `MetadataError`, honor `onError` and `signal`, and no longer let callbacks corrupt results.
+  - `batch()` now reports `{ succeeded, failed }`, handles abort, and progress/error callbacks safely.
+  - Writes/removes/sanitize/artwork writes invalidate cached entries; streams are flattened into the canonical `StreamMetadata[]`; `streams/chapters/analyze` are typed.
+  - Error classification (`§38`) is used by core read/write paths; unsupported/metadata/permission errors are marked non-recoverable.
+  - Cache eviction is a real LRU; magic detection handles `ftyp` brands (HEIC/HEIF/AVIF/MOV/M4A), RIFF, raw MP3 sync and bounded Range reads.
+  - Provider mocks are explicitly `mock: true` with low confidence; default providers are registered at import and `registerDefaultProviders` is exported.
+  - Capabilities now gate `write` on native availability or a writable parser instead of claiming unconditional format support.
+- **Native/static fixes**
+  - Corrected Expo autolinking config for Android/iOS, aligned Gradle/podspec versions to `1.0.0`, fixed the jaudiotagger coordinate/API and removed the unresolvable FFmpeg dependency.
+  - Added missing Android `MediaStore` import, guarded video derived casts, and serialized detection results as bridge-safe maps.
+  - Android write now uses rollback + atomic `Os.rename`; iOS write/remove preserve existing metadata and use `replaceItemAt`; both hash paths validate algorithms/`limitBytes` and stream bytes.
+  - Android magic header reads are bounded/looped; iOS magic reads no longer load the whole file. Sanitize presets are mapped on both platforms.
+  - Chapter extraction on Android releases `MediaMetadataRetriever`; still best-effort/usually empty.
+- **Packaging**
+  - Published `app.plugin.js` via `files` and `expo.plugin`; clarified that it grants no permissions.
+- **Tests/docs**
+  - Expanded from 5 suites / 22 tests to 10 suites / 51 tests covering API contracts, cache, errors, providers, hashing, artwork, model shapes and detection brands.
+  - README/API/Architecture/TRACE docs now describe actual signatures, shapes, limitations and simulated-only benchmark status.
+- **Not verified here:** Kotlin/Swift compilation, real Expo prebuild/autolinking, device runtime parity, chapter accuracy, IPTC/XMP depth and 10k performance.
+
 ## 1.0.0 — 2026-09-04 (stable)
 
 - **Intelligence layer complete** — Identify/Extract/Normalize/Analyze/Manage/Write per audit §1-§43.

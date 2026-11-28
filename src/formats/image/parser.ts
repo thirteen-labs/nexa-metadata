@@ -14,7 +14,9 @@ export const ImageParser: Parser = {
     return {
       type: "image",
       file: { uri, name: getFileName(uri), size: -1, extension: detection.extension, mimeType: detection.mimeType },
-      image: { width: 0, height: 0, mimeType: detection.mimeType },
+      image: { width: 0, height: 0, mimeType: detection.mimeType, format: detection.format },
+      camera: {},
+      dates: {},
       exif: {},
       raw: { _parser: "image-js-fallback", note: "Native ExifInterface / ImageIO required for full EXIF" },
     } as unknown as MetadataResult;

@@ -24,8 +24,8 @@ export const tmdbProvider: MetadataProvider = {
     if (live) return { provider: "tmdb", confidence: 0.92, data: { ...live, source: "tmdb" } };
     return {
       provider: "tmdb",
-      confidence: 0.8,
-      data: { title, posterUrl: `https://image.tmdb.org/t/p/w500/${title.replace(/\W+/g, "-")}.jpg`, source: "tmdb" },
+      confidence: 0.4,
+      data: { title, posterUrl: `https://image.tmdb.org/t/p/w500/${title.replace(/\W+/g, "-")}.jpg`, source: "tmdb", mock: true },
     };
   },
 };
