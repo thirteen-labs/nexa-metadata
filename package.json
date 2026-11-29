@@ -1,6 +1,6 @@
 {
   "name": "@obsidian_north/nexa-metadata",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Universal metadata extraction, normalization and editing layer for React Native / Expo — Audio, Video, Images & Documents.",
   "main": "src/index.ts",
   "types": "src/index.ts",

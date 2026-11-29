@@ -1,7 +1,16 @@
 # Changelog
 
-> The 1.0.0 entry below records the original release claims. See **1.0.2**
+> The 1.0.0 entry below records the original release claims. See **1.0.3**
 > for the current verified status and the post-release fixes.
+
+## 1.0.3 — 2026-11-29 (Android R8 fix)
+
+- **Android packaging**
+  - Added `consumer-rules.pro` with `-dontwarn` for `java.awt.**` and `javax.imageio.**`, and wired `consumerProguardFiles` in `android/build.gradle`. This fixes release R8 builds that failed on desktop-only jaudiotagger classes (`BufferedImage`, `ImageIO`, `ImageInputStream`).
+  - Bumped Android `versionCode` to 4.
+- **Docs**
+  - Added root and nested `AGENTS.md` context files for the JS API, Android and iOS modules, with `CLAUDE.md` pointers.
+  - Recorded the installed Agent Skills and the recommended agent-device MCP server.
 
 ## 1.0.2 — 2026-11-29 (Android build fix)
 
