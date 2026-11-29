@@ -241,7 +241,7 @@ bundled config plugin is intentionally a no-op and does not add permissions.
 
 ---
 
-## Architecture — 1.0.0
+## Architecture — 1.0.2
 
 ```
 React Native / Expo
@@ -286,7 +286,7 @@ normalized envelope out.
 
 ---
 
-## Status — 1.0.0
+## Status — 1.0.2
 
 | Area | Status |
 |---|---|
@@ -300,6 +300,8 @@ v0.2  MP3/ID3, FLAC, M4A/MP4, artwork + audio properties                        
 v0.3  Video metadata, Image EXIF/GPS, Document metadata                            ✅ (IPTC/XMP/EPUB shallow)
 v0.4  Metadata writing, artwork writing, batch operations                          ✅ (native/field-limited)
 v1.0  Stable JS API, Android+iOS module, docs, providers                           ✅ (native runtime validation pending)
+v1.0.1 Post-release audit fixes, native config corrections, expanded tests/docs    ✅ (static verification only)
+v1.0.2 Android Kotlin compile fixes, config-plugin export                          ✅ (static verification only)
 ```
 
 ---

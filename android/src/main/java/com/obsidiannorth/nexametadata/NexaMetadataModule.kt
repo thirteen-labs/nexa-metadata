@@ -55,7 +55,7 @@ class NexaMetadataModule : Module() {
         (metadata["conductor"] as? String)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.CONDUCTOR, it) }
         (metadata["lyricist"] as? String)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.LYRICIST, it) }
         (metadata["track"] as? Number)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.TRACK, it.toString()) }
-        (metadata["disc"] as? Number)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.DISC, it.toString()) }
+        (metadata["disc"] as? Number)?.let { tag.setField(org.jaudiotagger.tag.FieldKey.DISC_NO, it.toString()) }
         audioFile.commit()
         // Validate temp can be read back
         org.jaudiotagger.audio.AudioFileIO.read(tempFile)
@@ -93,7 +93,7 @@ class NexaMetadataModule : Module() {
           for (k in mapped) {
             try { tag.deleteField(org.jaudiotagger.tag.FieldKey.valueOf(k.uppercase())) } catch (_: Exception) {
               // Fallback: delete by id string matching
-              tag.fields.filter { it.id.equals(k, ignoreCase = true) }.forEach { tag.deleteField(it.id) }
+              tag.fields.asSequence().filter { it.id.equals(k, ignoreCase = true) }.toList().forEach { tag.deleteField(it.id) }
             }
           }
         } catch (_: Exception) {}

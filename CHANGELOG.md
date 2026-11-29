@@ -1,9 +1,18 @@
 # Changelog
 
-> The 1.0.0 entry below records the original release claims. See **Unreleased**
-> for the post-release audit corrections and the current verified status.
+> The 1.0.0 entry below records the original release claims. See **1.0.2**
+> for the current verified status and the post-release fixes.
 
-## Unreleased — post-1.0.0 audit (2026-11-28)
+## 1.0.2 — 2026-11-29 (Android build fix)
+
+- **Android compile fixes**
+  - Replaced the nonexistent `FieldKey.DISC` with `FieldKey.DISC_NO` and read copyright from format-specific raw tag ids (`TCOP`, `TCR`, `cprt`, `COPYRIGHT`, `Copyright`), since jaudiotagger 2.2.5 has no `FieldKey.COPYRIGHT`.
+  - Converted jaudiotagger's `Iterator`-backed `tag.fields` to a Kotlin `Sequence` before filtering/associating.
+  - Removed the invalid `MediaMetadataRetriever.METADATA_KEY_VIDEO_CODEC` fallback; video codecs still come from `MediaExtractor`.
+- **Packaging**
+  - Exported `./app.plugin.js` in `package.json` to resolve Expo config-plugin resolution warnings.
+
+## 1.0.1 — 2026-11-28 (post-1.0.0 audit)
 
 - **JS/TS behavior**
   - Read options now participate in cache keys; shape-reduced reads no longer poison full reads. `Metadata.raw()` bypasses cache.
@@ -16,7 +25,7 @@
   - Provider mocks are explicitly `mock: true` with low confidence; default providers are registered at import and `registerDefaultProviders` is exported.
   - Capabilities now gate `write` on native availability or a writable parser instead of claiming unconditional format support.
 - **Native/static fixes**
-  - Corrected Expo autolinking config for Android/iOS, aligned Gradle/podspec versions to `1.0.0`, fixed the jaudiotagger coordinate/API and removed the unresolvable FFmpeg dependency.
+  - Corrected Expo autolinking config for Android/iOS, aligned Gradle/podspec versions with the package version, fixed the jaudiotagger coordinate/API and removed the unresolvable FFmpeg dependency.
   - Added missing Android `MediaStore` import, guarded video derived casts, and serialized detection results as bridge-safe maps.
   - Android write now uses rollback + atomic `Os.rename`; iOS write/remove preserve existing metadata and use `replaceItemAt`; both hash paths validate algorithms/`limitBytes` and stream bytes.
   - Android magic header reads are bounded/looped; iOS magic reads no longer load the whole file. Sanitize presets are mapped on both platforms.

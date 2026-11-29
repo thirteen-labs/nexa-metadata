@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
+import org.jaudiotagger.tag.Tag
 import java.io.File
 
 /**
@@ -81,7 +82,7 @@ object NexaMetadataParser {
           common["conductor"] = tag.getFirst(FieldKey.CONDUCTOR).takeIf { it.isNotEmpty() }
           common["lyricist"] = tag.getFirst(FieldKey.LYRICIST).takeIf { it.isNotEmpty() }
           common["comment"] = tag.getFirst(FieldKey.COMMENT).takeIf { it.isNotEmpty() }
-          common["copyright"] = tag.getFirst(FieldKey.COPYRIGHT).takeIf { it.isNotEmpty() }
+          common["copyright"] = firstRawTagValue(tag, "TCOP", "TCR", "cprt", "COPYRIGHT", "Copyright")
           common["encoder"] = tag.getFirst(FieldKey.ENCODER).takeIf { it.isNotEmpty() }
           common["language"] = tag.getFirst(FieldKey.LANGUAGE).takeIf { it.isNotEmpty() }
           // ReplayGain / R128 §5
@@ -117,7 +118,7 @@ object NexaMetadataParser {
 
           // Preserve raw jaudiotagger dump §23
           try {
-            raw["jaudiotagger"] = tag.fields.associate { it.id to it.toString() }
+            raw["jaudiotagger"] = tag.fields.asSequence().associate { it.id to it.toString() }
             raw["format"] = audioFile.audioHeader.format
           } catch (_: Exception) {}
 
@@ -213,6 +214,17 @@ object NexaMetadataParser {
   private fun parseGain(v: String): Double? {
     val m = Regex("""-?\d+(\.\d+)?""").find(v)
     return m?.value?.toDoubleOrNull()
+  }
+
+  // jaudiotagger has no FieldKey for copyright; read the format-specific raw ids.
+  private fun firstRawTagValue(tag: Tag, vararg ids: String): String? {
+    for (id in ids) {
+      try {
+        val value = tag.getFirst(id)
+        if (value.isNotEmpty()) return value
+      } catch (_: Exception) {}
+    }
+    return null
   }
 
   private fun copyContentToTemp(context: Context, uri: Uri): File? {
@@ -314,7 +326,6 @@ object NexaMetadataParser {
         if (video["duration"] == null) video["duration"] = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000.0)
         if (video["width"] == null) video["width"] = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
         if (video["height"] == null) video["height"] = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-        if (video["videoCodec"] == null) video["videoCodec"] = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_CODEC)
         mmr.release()
       } catch (_: Exception) {}
 
