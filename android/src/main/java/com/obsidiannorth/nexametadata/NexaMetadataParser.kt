@@ -21,8 +21,11 @@ import java.io.File
  */
 object NexaMetadataParser {
 
+  private const val ARTWORK_CACHE_DIR = "nexa-metadata/artwork"
+  private const val ARTWORK_CACHE_MAX_FILES = 128
+  private const val ARTWORK_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
   fun read(context: Context, uriString: String, options: Map<String, Any?>?): Map<String, Any?> {
-    val mode = options?.get("mode") as? String ?: "complete"
     val includeRaw = options?.get("includeRaw") as? Boolean ?: true
     val detection = NexaMetadataDetector.detect(context, uriString)
     val result = when (detection.type) {
@@ -38,16 +41,16 @@ object NexaMetadataParser {
       mutable.remove("raw")
       return mutable
     }
-    // Include derived warnings for fallback
-    if (mode == "fast" && result["type"] == "audio") {
-      // No artwork in fast unless requested — handled JS side
-    }
     return result
   }
 
   private fun readAudio(context: Context, uriString: String, detection: DetectionResult, options: Map<String, Any?>?): Map<String, Any?> {
     val fast = (options?.get("mode") as? String) == "fast"
     val includeArtwork = options?.get("includeArtwork") as? Boolean ?: !fast
+    // Fast scans skip the raw tag dump, loudness and identifiers work.
+    val includeRawDump = !fast || options?.get("includeRaw") == true
+    val includeLoudnessIds = !fast
+    val includeChapters = options?.get("includeChapters") as? Boolean ?: !fast
     val fileInfo = buildFileInfo(context, uriString, detection)
     val common = mutableMapOf<String, Any?>()
     val audioProps = mutableMapOf<String, Any?>()
@@ -58,11 +61,13 @@ object NexaMetadataParser {
     var lyrics: Map<String, Any?>? = null
 
     var warnings = mutableListOf<String>()
+    var tempCopy: File? = null
 
     try {
       val file = resolveFile(context, uriString)
-      // For content:// we copy to temp for jaudiotagger
-      val targetFile = file?.takeIf { it.exists() } ?: copyContentToTemp(context, Uri.parse(uriString))
+      // For content:// we copy to temp for jaudiotagger and delete it after use.
+      val targetFile = file?.takeIf { it.exists() }
+        ?: copyContentToTemp(context, Uri.parse(uriString), detection.extension.ifEmpty { "tmp" }).also { tempCopy = it }
 
       if (targetFile != null && targetFile.exists()) {
         val audioFile = AudioFileIO.read(targetFile)
@@ -85,30 +90,32 @@ object NexaMetadataParser {
           common["copyright"] = firstRawTagValue(tag, "TCOP", "TCR", "cprt", "COPYRIGHT", "Copyright")
           common["encoder"] = tag.getFirst(FieldKey.ENCODER).takeIf { it.isNotEmpty() }
           common["language"] = tag.getFirst(FieldKey.LANGUAGE).takeIf { it.isNotEmpty() }
-          // ReplayGain / R128 §5
-          tag.getFirst(FieldKey.CUSTOM1).takeIf { it.isNotEmpty() }?.let { raw["custom1"] = it }
-          // Generic custom fields for loudness
-          listOf("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK", "R128_TRACK_GAIN", "R128_ALBUM_GAIN").forEach { key ->
-            try {
-              val v = tag.getFirst(key).takeIf { it.isNotEmpty() }
-              if (v != null) {
-                raw[key] = v
-                when (key) {
-                  "REPLAYGAIN_TRACK_GAIN" -> loudness["trackGain"] = parseGain(v)
-                  "REPLAYGAIN_TRACK_PEAK" -> loudness["trackPeak"] = v.toDoubleOrNull()
-                  "REPLAYGAIN_ALBUM_GAIN" -> loudness["albumGain"] = parseGain(v)
-                  "REPLAYGAIN_ALBUM_PEAK" -> loudness["albumPeak"] = v.toDoubleOrNull()
-                  "R128_TRACK_GAIN" -> loudness["r128TrackGain"] = parseGain(v)
-                  "R128_ALBUM_GAIN" -> loudness["r128AlbumGain"] = parseGain(v)
+          if (includeLoudnessIds) {
+            // ReplayGain / R128 §5
+            tag.getFirst(FieldKey.CUSTOM1).takeIf { it.isNotEmpty() }?.let { raw["custom1"] = it }
+            // Generic custom fields for loudness
+            listOf("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK", "R128_TRACK_GAIN", "R128_ALBUM_GAIN").forEach { key ->
+              try {
+                val v = tag.getFirst(key).takeIf { it.isNotEmpty() }
+                if (v != null) {
+                  raw[key] = v
+                  when (key) {
+                    "REPLAYGAIN_TRACK_GAIN" -> loudness["trackGain"] = parseGain(v)
+                    "REPLAYGAIN_TRACK_PEAK" -> loudness["trackPeak"] = v.toDoubleOrNull()
+                    "REPLAYGAIN_ALBUM_GAIN" -> loudness["albumGain"] = parseGain(v)
+                    "REPLAYGAIN_ALBUM_PEAK" -> loudness["albumPeak"] = v.toDoubleOrNull()
+                    "R128_TRACK_GAIN" -> loudness["r128TrackGain"] = parseGain(v)
+                    "R128_ALBUM_GAIN" -> loudness["r128AlbumGain"] = parseGain(v)
+                  }
                 }
-              }
-            } catch (_: Exception) {}
+              } catch (_: Exception) {}
+            }
+            // Identifiers §3
+            identifiers["isrc"] = tag.getFirst(FieldKey.ISRC).takeIf { it.isNotEmpty() }
+            identifiers["musicbrainzRecordingId"] = tag.getFirst(FieldKey.MUSICBRAINZ_TRACK_ID).takeIf { it.isNotEmpty() }
+            identifiers["musicbrainzReleaseId"] = tag.getFirst(FieldKey.MUSICBRAINZ_RELEASEID).takeIf { it.isNotEmpty() }
+            identifiers["musicbrainzArtistId"] = tag.getFirst(FieldKey.MUSICBRAINZ_ARTISTID).takeIf { it.isNotEmpty() }
           }
-          // Identifiers §3
-          identifiers["isrc"] = tag.getFirst(FieldKey.ISRC).takeIf { it.isNotEmpty() }
-          identifiers["musicbrainzRecordingId"] = tag.getFirst(FieldKey.MUSICBRAINZ_TRACK_ID).takeIf { it.isNotEmpty() }
-          identifiers["musicbrainzReleaseId"] = tag.getFirst(FieldKey.MUSICBRAINZ_RELEASEID).takeIf { it.isNotEmpty() }
-          identifiers["musicbrainzArtistId"] = tag.getFirst(FieldKey.MUSICBRAINZ_ARTISTID).takeIf { it.isNotEmpty() }
 
           // Lyrics §7
           val uslt = tag.getFirst(FieldKey.LYRICS).takeIf { it.isNotEmpty() }
@@ -116,11 +123,13 @@ object NexaMetadataParser {
             lyrics = mapOf("text" to uslt, "synchronized" to false, "source" to "USLT")
           }
 
-          // Preserve raw jaudiotagger dump §23
-          try {
-            raw["jaudiotagger"] = tag.fields.asSequence().associate { it.id to it.toString() }
-            raw["format"] = audioFile.audioHeader.format
-          } catch (_: Exception) {}
+          // Preserve raw jaudiotagger dump §23 (skipped in fast scans unless raw is requested)
+          if (includeRawDump) {
+            try {
+              raw["jaudiotagger"] = tag.fields.asSequence().associate { it.id to it.toString() }
+              raw["format"] = audioFile.audioHeader.format
+            } catch (_: Exception) {}
+          }
 
           // Artwork — all artworks, not just first §6. Skipped in fast scans.
           if (includeArtwork) {
@@ -169,8 +178,11 @@ object NexaMetadataParser {
         audioProps["bitrate"] = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
         mmr.release()
       } catch (_: Exception) {}
+    } finally {
+      tempCopy?.delete()
     }
 
+    val chapters = if (includeChapters) extractChapters(context, uriString, detection.format) else emptyList()
     val derived = buildAudioDerived(audioProps)
 
     return mapOf(
@@ -180,6 +192,7 @@ object NexaMetadataParser {
       "common" to common.filterValues { it != null },
       "audio" to audioProps.filterValues { it != null },
       "artwork" to artwork,
+      "chapters" to chapters,
       "lyrics" to lyrics,
       "loudness" to loudness.filterValues { it != null }.takeIf { it.isNotEmpty() },
       "identifiers" to identifiers.filterValues { it != null }.takeIf { it.isNotEmpty() },
@@ -227,11 +240,11 @@ object NexaMetadataParser {
     return null
   }
 
-  private fun copyContentToTemp(context: Context, uri: Uri): File? {
+  private fun copyContentToTemp(context: Context, uri: Uri, suffix: String = "tmp"): File? {
     return try {
+      val ext = suffix.lowercase().filter { it.isLetterOrDigit() }.ifEmpty { "tmp" }
       context.contentResolver.openInputStream(uri)?.use { input ->
-        val temp = File.createTempFile("nexa_", ".tmp", context.cacheDir)
-        temp.deleteOnExit()
+        val temp = File.createTempFile("nexa_", ".$ext", context.cacheDir)
         temp.outputStream().use { out -> input.copyTo(out) }
         temp
       }
@@ -247,13 +260,16 @@ object NexaMetadataParser {
     // §34 MediaExtractor per-stream demux (container-aware)
     try {
       val extractor = MediaExtractor()
+      var tempCopy: File? = null
       try {
         val uri = Uri.parse(uriString)
         // Prefer direct DataSource for file://, else via contentResolver
         try {
           extractor.setDataSource(context, uri, null)
         } catch (_: Exception) {
-          val file = resolveFile(context, uriString) ?: copyContentToTemp(context, uri) ?: throw Exception("Cannot resolve video uri")
+          val file = resolveFile(context, uriString)
+            ?: copyContentToTemp(context, uri).also { tempCopy = it }
+            ?: throw Exception("Cannot resolve video uri")
           extractor.setDataSource(file.absolutePath)
         }
 
@@ -318,6 +334,7 @@ object NexaMetadataParser {
         }
       } finally {
         extractor.release()
+        tempCopy?.delete()
       }
       // Fallback / supplement via MediaMetadataRetriever for container-level
       try {
@@ -337,7 +354,9 @@ object NexaMetadataParser {
       video["error"] = e.message
     }
 
-    val chapters = extractChapters(context, Uri.parse(uriString))
+    val fast = (options?.get("mode") as? String) == "fast"
+    val includeChapters = options?.get("includeChapters") as? Boolean ?: !fast
+    val chapters = if (includeChapters) extractChapters(context, uriString, detection.format) else emptyList()
 
     val vw = video["width"] as? Int
     val vh = video["height"] as? Int
@@ -395,27 +414,146 @@ object NexaMetadataParser {
     } catch (_: Exception) { null }
   }
 
-  private fun extractChapters(context: Context, uri: Uri): List<Map<String, Any?>> {
-    // Best-effort: undocumented MediaMetadataRetriever chapter keys are not
-    // available on every API level/device, so an empty list is normal.
-    val mmr = MediaMetadataRetriever()
-    try {
-      mmr.setDataSource(context, uri)
-      val countStr = try { mmr.extractMetadata(100 /* METADATA_KEY_CHAPTER_COUNT */) } catch (_: Exception) { null }
-      val count = countStr?.toIntOrNull() ?: 0
-      if (count <= 0) return emptyList()
-      return (1..count).mapNotNull { idx ->
-        val title = try { mmr.extractMetadata(101 + idx) } catch (_: Exception) { null }
-        val start = try { mmr.extractMetadata(200 + idx) } catch (_: Exception) { null }
-        if (title != null || start != null) {
-          mapOf("id" to idx, "title" to (title ?: "Chapter $idx"), "start" to (start?.toLongOrNull()?.div(1000.0) ?: (idx - 1) * 60.0))
-        } else null
+  /** §12 Read chapters. Supports the Nero chpl box used by MP4, M4A, M4V and MOV files. */
+  private fun extractChapters(context: Context, uriString: String, format: String): List<Map<String, Any?>> {
+    if (format !in setOf("mp4", "m4a", "m4v", "mov")) return emptyList()
+    return try {
+      val local = resolveFile(context, uriString)?.takeIf { it.exists() }
+      val stream = local?.inputStream() ?: context.contentResolver.openInputStream(Uri.parse(uriString))
+      stream?.use { input ->
+        val moov = readTopLevelBox(input, "moov") ?: return emptyList()
+        val chpl = findChpl(moov) ?: return emptyList()
+        parseChpl(chpl)
+      } ?: emptyList()
+    } catch (_: Exception) { emptyList() }
+  }
+
+  private fun readTopLevelBox(input: java.io.InputStream, wanted: String): ByteArray? {
+    while (true) {
+      val header = readFully(input, 8) ?: return null
+      var size = readU32(header, 0)
+      val type = String(header, 4, 4, Charsets.US_ASCII)
+      var headerSize = 8L
+      if (size == 1L) {
+        val large = readFully(input, 8) ?: return null
+        size = readU64(large, 0)
+        headerSize = 16L
+      } else if (size == 0L) {
+        size = -1L
       }
-    } catch (_: Exception) {
-      return emptyList()
-    } finally {
-      try { mmr.release() } catch (_: Exception) {}
+      if (size < headerSize) return null
+      val payloadSize = if (size < 0) -1L else size - headerSize
+      if (type == wanted) {
+        if (payloadSize < 0) return readLimited(input, 128 * 1024 * 1024)
+        if (payloadSize > 128L * 1024 * 1024) return null
+        return readFully(input, payloadSize.toInt())
+      }
+      if (payloadSize < 0) return null
+      skipFully(input, payloadSize)
     }
+  }
+
+  private fun findChpl(data: ByteArray, start: Int = 0, end: Int = data.size, depth: Int = 0): ByteArray? {
+    if (depth > 6) return null
+    var i = start
+    while (i + 8 <= end) {
+      var size = readU32(data, i)
+      val type = String(data, i + 4, 4, Charsets.US_ASCII)
+      var headerSize = 8L
+      if (size == 1L) {
+        if (i + 16 > end) return null
+        size = readU64(data, i + 8)
+        headerSize = 16L
+      } else if (size == 0L) {
+        size = (end - i).toLong()
+      }
+      if (size < headerSize || size > (end - i).toLong()) return null
+      val bodyStart = i + headerSize.toInt()
+      val bodyEnd = i + size.toInt()
+      if (type == "chpl") return data.copyOfRange(bodyStart, bodyEnd)
+      if (type == "moov" || type == "udta") {
+        val found = findChpl(data, bodyStart, bodyEnd, depth + 1)
+        if (found != null) return found
+      }
+      i = bodyEnd
+    }
+    return null
+  }
+
+  private fun parseChpl(payload: ByteArray): List<Map<String, Any?>> {
+    if (payload.size < 6) return emptyList()
+    val version = payload[0].toInt() and 0xff
+    var idx = 4 // version + flags
+    var timeBaseNs = 100L // default unit is 100 ns
+    if (version >= 1) {
+      if (payload.size < 9) return emptyList()
+      val tb = readU32(payload, idx)
+      if (tb != 0L) timeBaseNs = tb
+      idx += 4
+    }
+    if (idx >= payload.size) return emptyList()
+    val count = payload[idx].toInt() and 0xff
+    idx += 1
+    val out = mutableListOf<Map<String, Any?>>()
+    for (n in 1..count) {
+      if (idx + 9 > payload.size) break
+      val start = readU64(payload, idx)
+      idx += 8
+      val titleLen = payload[idx].toInt() and 0xff
+      idx += 1
+      if (idx + titleLen > payload.size) break
+      val title = String(payload, idx, titleLen, Charsets.UTF_8).trimEnd('\u0000')
+      idx += titleLen
+      val seconds = start.toDouble() * timeBaseNs.toDouble() / 1_000_000_000.0
+      out.add(mapOf("id" to n, "title" to title.ifEmpty { "Chapter $n" }, "start" to seconds))
+    }
+    return out
+  }
+
+  private fun readLimited(input: java.io.InputStream, limit: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(65536)
+    while (true) {
+      val r = input.read(buf)
+      if (r == -1) return out.toByteArray()
+      if (out.size() + r > limit) return null
+      out.write(buf, 0, r)
+    }
+  }
+
+  private fun readFully(input: java.io.InputStream, length: Int): ByteArray? {
+    if (length < 0) return null
+    val buf = ByteArray(length)
+    var offset = 0
+    while (offset < length) {
+      val r = input.read(buf, offset, length - offset)
+      if (r == -1) return null
+      offset += r
+    }
+    return buf
+  }
+
+  private fun skipFully(input: java.io.InputStream, length: Long) {
+    var left = length
+    while (left > 0) {
+      val skipped = input.skip(left)
+      if (skipped > 0) {
+        left -= skipped
+        continue
+      }
+      if (input.read() == -1) return
+      left--
+    }
+  }
+
+  private fun readU32(data: ByteArray, offset: Int): Long =
+    ((data[offset].toLong() and 0xff) shl 24) or ((data[offset + 1].toLong() and 0xff) shl 16) or
+      ((data[offset + 2].toLong() and 0xff) shl 8) or (data[offset + 3].toLong() and 0xff)
+
+  private fun readU64(data: ByteArray, offset: Int): Long {
+    var v = 0L
+    for (k in 0 until 8) v = (v shl 8) or (data[offset + k].toLong() and 0xff)
+    return v
   }
 
   private fun resolutionClass(w: Int, h: Int): String {
@@ -489,7 +627,9 @@ object NexaMetadataParser {
       val ext = detection.extension.lowercase()
       when (ext) {
         "pdf" -> {
-          val file = resolveFile(context, uriString) ?: copyContentToTemp(context, Uri.parse(uriString))
+          var tempCopy: File? = null
+          val file = resolveFile(context, uriString)
+            ?: copyContentToTemp(context, Uri.parse(uriString)).also { tempCopy = it }
           if (file != null && file.exists()) {
             var pfd: ParcelFileDescriptor? = null
             var renderer: PdfRenderer? = null
@@ -507,13 +647,16 @@ object NexaMetadataParser {
             } finally {
               renderer?.close()
               pfd?.close()
+              tempCopy?.delete()
             }
           }
         }
         "epub" -> {
           // EPUB is ZIP — parse container.xml / content.opf for title/author
+          var tempCopy: File? = null
           try {
-            val file = resolveFile(context, uriString) ?: copyContentToTemp(context, Uri.parse(uriString))
+            val file = resolveFile(context, uriString)
+              ?: copyContentToTemp(context, Uri.parse(uriString)).also { tempCopy = it }
             if (file != null) {
               java.util.zip.ZipFile(file).use { zip ->
                 val opfEntry = zip.getEntry("OEBPS/content.opf") ?: zip.getEntry("content.opf") ?: zip.entries().asSequence().firstOrNull { it.name.endsWith(".opf") }
@@ -546,6 +689,7 @@ object NexaMetadataParser {
               }
             }
           } catch (e: Exception) { warnings.add("EPUB parse: ${e.message}") }
+          finally { tempCopy?.delete() }
         }
         else -> warnings.add("Document format $ext metadata limited")
       }
@@ -607,15 +751,41 @@ object NexaMetadataParser {
     } catch (_: Exception) { null }
   }
 
+  fun artworkCacheDir(context: Context): File =
+    File(context.cacheDir, ARTWORK_CACHE_DIR).apply { mkdirs() }
+
+  /** §6 Keep the artwork cache bounded: drop expired files and the oldest files over the limit. */
+  fun pruneArtworkCache(dir: File, keep: File? = null) {
+    try {
+      val now = System.currentTimeMillis()
+      val files = dir.listFiles()?.filter { it.isFile && it != keep } ?: return
+      var kept = if (keep != null) 1 else 0
+      files.sortedByDescending { it.lastModified() }.forEach { file ->
+        if (kept >= ARTWORK_CACHE_MAX_FILES || now - file.lastModified() > ARTWORK_CACHE_TTL_MS) {
+          file.delete()
+        } else {
+          kept++
+        }
+      }
+    } catch (_: Exception) {}
+  }
+
   private fun cacheArtwork(context: Context, data: ByteArray, mimeType: String?): String {
     val ext = when (mimeType) {
       "image/png" -> "png"
       "image/webp" -> "webp"
       else -> "jpg"
     }
-    val dir = File(context.cacheDir, "nexa-metadata/artwork").apply { mkdirs() }
-    val file = File(dir, "art_${data.hashCode()}.$ext")
-    if (!file.exists()) file.writeBytes(data)
+    val dir = artworkCacheDir(context)
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data).take(8).joinToString("") { "%02x".format(it) }
+    val file = File(dir, "art_$digest.$ext")
+    if (!file.exists()) {
+      file.writeBytes(data)
+      pruneArtworkCache(dir, file)
+    } else {
+      // Mark recently used so pruning drops the least recently used files first.
+      file.setLastModified(System.currentTimeMillis())
+    }
     return "file://${file.absolutePath}"
   }
 

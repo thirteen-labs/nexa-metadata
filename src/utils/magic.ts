@@ -59,6 +59,8 @@ export function detectByMagicBytes(header: Uint8Array, extension: string): Detec
       }
     }
     if (match) {
+      // ZIP magic alone is not EPUB: require the .epub extension.
+      if (sig.format === "epub" && extension.toLowerCase() !== "epub") continue;
       // Special-case RIFF: distinguish WAV vs AVI vs WEBP via bytes 8-11
       if (sig.bytes[0] === 0x52 && sig.bytes[1] === 0x49) {
         // RIFF header — check form type if we have enough bytes

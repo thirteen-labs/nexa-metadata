@@ -33,7 +33,7 @@ No specs yet. `docs/` holds `ARCHITECTURE.md`, `API.md` and `TRACE_10K.md`.
 - Register parsers through `MetadataRegistry` and providers through `providerRegistry`. The most recently registered parser wins, so custom ones override built ins.
 - Wrap errors with `MetadataError` and `wrapError`. `scan`, `batch` and `batchRead` never throw per file. They return `errors`.
 - Cache keys include URI, mode and shape options. `Metadata.raw()` always bypasses the cache.
-- Keep native method names and argument order in sync across `NativeBridge.ts`, the Android module and the iOS module: detect, read, write, remove, sanitize, hash, getArtwork, extractArtwork, writeArtwork.
+- Keep native method names and argument order in sync across `NativeBridge.ts`, the Android module and the iOS module: detect, read, write, remove, sanitize, hash, getArtwork, extractArtwork, saveArtwork, writeArtwork.
 - Code comments and docs use section markers such as §29 or §42. `docs/ARCHITECTURE.md` maps the layers.
 - Tests live in `tests/*.test.ts` and run under Jest with no native runtime. Use a stub parser for native behavior.
 

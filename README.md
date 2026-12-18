@@ -133,6 +133,10 @@ const { succeeded, failed } = await Metadata.batch(files, () => ({ genre: "Hip-H
 > AVFoundation identifiers and rejects patches with no writable fields. Use
 > `Metadata.capabilities()` at runtime before offering edit UI.
 
+`backup: true` writes a `<name>.bak` copy beside the original on both
+platforms. On Android this works for `file://` paths only: `content://` URIs
+use a temp copy and cannot keep a `.bak` file.
+
 ### Artwork pipeline
 
 ```
@@ -230,18 +234,20 @@ const fileUri = await Metadata.extractArtwork(uri, { maxSize: 1000, format: "jpe
 ```ts
 Metadata.read(uri) // accepts:
  // file://     — full support with native module; JS magic detection via fetch
- // content://  — Android read via ContentResolver; write/hash/artwork paths need file://
- // ph://       — iOS Photos URI; host app must supply PhotoKit permission/usage string
+ // content://  — Android read via ContentResolver; write/remove/sanitize/writeArtwork need a write grant
+ // ph://       — not supported on iOS; export the Photos asset to a file:// URI first
  // asset://    — extension fallback only; no dedicated asset loader
  // https://    — best-effort header detection/fetch; reading full remote files depends on the runtime
 ```
 
 The host app is responsible for URI access grants and platform permissions. The
-bundled config plugin is intentionally a no-op and does not add permissions.
+bundled config plugin adds no permissions. On Android it enables core library
+desugaring (`desugar_jdk_libs_nio`) in the host app so jaudiotagger's
+`java.nio.file` use works on API 24/25.
 
 ---
 
-## Architecture — 1.0.3
+## Architecture — 1.0.4
 
 ```
 React Native / Expo
@@ -259,16 +265,19 @@ React Native / Expo
 ```
 
 **Verification in this checkout:** `npm run build` is clean and
-`npm test -- --runInBand` passes 10 suites / 51 tests. Kotlin/Swift compilation,
+`npm test -- --runInBand` passes 10 suites / 51 tests. The Android Kotlin files
+compile with `kotlinc` against Android 34, jaudiotagger and exifinterface jars
+with Expo module stubs, and a JVM test of the MP4 `chpl` parser passed. The iOS
+Swift file was syntax-parsed only. Full Expo Gradle builds, Swift compilation,
 Expo prebuild autolinking, device runtime behavior and performance were **not**
-validated here — only their static configuration and source-level fixes.
+validated here.
 
 **Known limitations**
 
-- Writes are native-only and field-limited (Android: common audio tags; iOS: common AVFoundation identifiers). `Metadata.capabilities()` reflects native availability but not per-field parity.
+- Writes are native-only and field-limited (Android: common audio tags, artwork, lyrics, identifiers; iOS: common AVFoundation identifiers). `Metadata.capabilities()` reflects native availability but not per-field parity.
 - `remove()` is now implemented on iOS via metadata export, and Android remains limited to mapped fields. Sanitize presets are mapped on both platforms, but full XMP/IPTC/privacy scrubbing is not guaranteed.
-- Chapter extraction on Android uses undocumented `MediaMetadataRetriever` keys and usually returns `[]`; iOS returns `[]`. Chapters use `start`/`end` in seconds.
-- Fast mode strips the JS result after reading; native readers still do more work than the simulated JS benchmark implies.
+- Android and iOS read chapters from the Nero `chpl` box in MP4, M4A, M4V and MOV files. Other formats return `[]`. Chapters use `start`/`end` in seconds.
+- Fast mode strips the JS result after reading. Native fast mode also skips some work (raw tag dump, loudness, identifiers, chapters, artwork), but native readers still do more work than the simulated JS benchmark implies.
 - Image `iptc`/`xmp`, EPUB OPF parsing, and HDR detection remain native/platform-dependent and shallow.
 
 **Providers (§28):** `musicbrainz`, `coverart` and `tmdb` are registered automatically
@@ -286,12 +295,12 @@ normalized envelope out.
 
 ---
 
-## Status — 1.0.3
+## Status — 1.0.4
 
 | Area | Status |
 |---|---|
 | JS/TS API contract, options, cache, errors, batch/scan, normalization | Complete — verified by build + tests |
-| Expo module config, version/dependency metadata, native compile blockers | Fixed statically — not device-verified |
+| Expo module config, version/dependency metadata, native compile blockers | Android Kotlin compiled with `kotlinc` and `chpl` parser tested; Swift syntax-parsed only; not device-verified |
 | Native read/write parity, chapters, IPTC/XMP, real 10k scan performance | Partial / unverified — see limitations above |
 
 ```
@@ -303,6 +312,7 @@ v1.0  Stable JS API, Android+iOS module, docs, providers                        
 v1.0.1 Post-release audit fixes, native config corrections, expanded tests/docs    ✅ (static verification only)
 v1.0.2 Android Kotlin compile fixes, config-plugin export                          ✅ (static verification only)
 v1.0.3 Android R8 consumer rules, project context files                           ✅ (static verification only)
+v1.0.4 Native read/edit fixes, iOS chpl chapters, Android compile + chpl checks   ✅ (Android compile verified; Swift syntax only)
 ```
 
 ---

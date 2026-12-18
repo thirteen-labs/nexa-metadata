@@ -1,7 +1,29 @@
 # Changelog
 
-> The 1.0.0 entry below records the original release claims. See **1.0.3**
+> The 1.0.0 entry below records the original release claims. See **1.0.4**
 > for the current verified status and the post-release fixes.
+
+## 1.0.4 — 2026-12-18 (native fixes and chapters)
+
+- **Android**
+  - Added R8 keep rules for jaudiotagger and enabled core library desugaring in the module and the Expo config plugin.
+  - Temp copies from `content://` reads are deleted after use; the artwork cache is bounded (128 files, 7 days) and uses SHA-256 content names.
+  - Fast mode skips the raw tag dump, loudness, identifiers, chapters and artwork. Chapters come from the Nero `chpl` box in MP4/M4A/M4V/MOV files.
+  - `write`, `remove`, `sanitize` and `writeArtwork` support `content://` with a write grant, use rollback copies, and throw `UNSUPPORTED_FORMAT` when nothing matches. `write` handles artwork, lyrics, identifiers, `trackOf`, `discOf`, `encoder` and `language`; `backup: true` writes `<name>.bak` for file paths.
+  - `remove` and `sanitize` handle images through `ExifInterface`; video and document edits refuse with `UNSUPPORTED_FORMAT`.
+  - ZIP magic maps to EPUB only for `.epub` files; decoded `file://` paths work in detection.
+  - Bumped Android `versionCode` to 5.
+- **iOS**
+  - `ph://` is refused with `UNSUPPORTED_FORMAT`; `read` honors `includeArtwork`, `includeChapters` and `includeRaw`.
+  - Chapters come from the Nero `chpl` box in MP4/M4A/M4V/MOV files. Artwork entries use the real MIME type and extension.
+  - `write`, `remove` and `writeArtwork` keep the container type, preserve metadata and use `replaceItemAt`; `backup: true` writes `<name>.bak`.
+  - `sanitize` clears GPS, TIFF make/model/software/artist and Exif lens model for images and refuses other files. `hash` streams chunks. Video audio codec and channels come from the format description.
+  - Added native `saveArtwork`; it rejects non-file output paths.
+- **JS/packaging**
+  - `getArtwork` returns the native array directly; ZIP magic requires `.epub` in JS too.
+  - `npm run build` emits CommonJS and `.d.ts` files to `dist/`; `main`, `types` and default export point to `dist/`.
+- **Docs**
+  - Updated README, native `AGENTS.md` files and `docs/PROBLEMS.md` with verified and unverified status.
 
 ## 1.0.3 — 2026-11-29 (Android R8 fix)
 

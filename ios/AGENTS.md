@@ -21,12 +21,12 @@ Swift Expo module that reads and writes metadata through AVFoundation, ImageIO, 
 
 ## Gotchas
 
-- `ph://` needs a host supplied `NSPhotoLibraryUsageDescription`. The config plugin does not add it.
+- `ph://` is refused with `UNSUPPORTED_FORMAT`. Resolve the Photos asset to a `file://` URI first.
 - A write with no writable field throws `UNSUPPORTED_FORMAT`. `year` and `track` accept both `Int` and `NSNumber`.
-- Chapters always return an empty list.
+- Chapters are parsed from the Nero `chpl` box in MP4/M4A/M4V/MOV files. Other containers return an empty list.
 - `remove` exports metadata with the requested identifiers removed and fails when none match.
-- `sanitize` strips GPS from images through ImageIO only. Other fields are best effort.
-- `writeArtwork` deletes the original before moving the temp file, so a failed move can lose the file. Treat artwork writes as risky.
+- `sanitize` works on images only and throws `UNSUPPORTED_FORMAT` for other files or when no requested field is supported. It clears GPS, TIFF make/model/software/artist and Exif lens model for the requested fields through ImageIO.
+- `writeArtwork` keeps all existing metadata items, replaces only the artwork, exports with passthrough and replaces the original with `replaceItemAt`. A failed export or replace throws `WRITE_FAILED` and leaves the original in place.
 - Capabilities reflect native availability, not per field parity.
 
 ## Agent skills

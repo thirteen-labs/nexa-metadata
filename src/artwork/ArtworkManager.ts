@@ -22,8 +22,8 @@ export async function getArtwork(uri: string, options?: ArtworkOptions): Promise
     try {
       const native = getNativeModule()!;
       const result = await native.getArtwork(uri, options);
-      const arts = normalizeArtworks(result, options);
-      if (arts.length || !Array.isArray(result)) return arts;
+      // An empty or fully filtered native result is final; do not pay for a second full read.
+      if (Array.isArray(result)) return normalizeArtworks(result, options);
     } catch (e) {
       // Fall back to metadata read below.
     }

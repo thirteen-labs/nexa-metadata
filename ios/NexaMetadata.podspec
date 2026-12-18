@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name           = 'NexaMetadata'
-  s.version        = '1.0.3'
+  s.version        = '1.0.4'
   s.summary        = 'Universal metadata extraction for Expo / React Native'
   s.description    = 'Nexa Metadata — normalized audio/video/image/document metadata via AVFoundation & ImageIO'
   s.author         = { 'Obsidian North' => 'hello@obsidian-north.com' }

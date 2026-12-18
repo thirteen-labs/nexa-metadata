@@ -52,9 +52,12 @@ object NexaMetadataDetector {
         val magic = detectByMagic(header, ext)
         if (magic != null) return magic
       }
-      // Try file path fallback
-      val file = File(uriString.removePrefix("file://"))
-      if (file.exists()) {
+    } catch (_: Exception) {}
+
+    // Try file path fallback; decode percent escapes such as %20.
+    try {
+      val file = resolveLocalFile(uriString)
+      if (file != null && file.exists()) {
         file.inputStream().use { input ->
           val header = readHeader(input, 32)
           val magic = detectByMagic(header, ext)
@@ -129,7 +132,11 @@ object NexaMetadataDetector {
       return DetectionResult("image", "gif", "image/gif", 1.0, "magic", ext)
     }
     if (header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() && header[2] == 0x03.toByte() && header[3] == 0x04.toByte()) {
-      return DetectionResult("document", "epub", "application/epub+zip", 0.8, "magic", ext)
+      // ZIP magic alone is not EPUB: zip, docx, cbz and apk share it. Trust only .epub here.
+      if (ext == "epub") {
+        return DetectionResult("document", "epub", "application/epub+zip", 0.9, "magic", ext)
+      }
+      return null
     }
     // ftyp
     if (header.size >= 12 && header[4] == 0x66.toByte() && header[5] == 0x74.toByte() && header[6] == 0x79.toByte() && header[7] == 0x70.toByte()) {
@@ -168,6 +175,13 @@ object NexaMetadataDetector {
       return DetectionResult("document", "pdf", "application/pdf", 1.0, "magic", ext)
     }
     return null
+  }
+
+  private fun resolveLocalFile(uriString: String): File? {
+    val uri = Uri.parse(uriString)
+    if (uri.scheme != null && uri.scheme != "file") return null
+    val path = uri.path ?: return null
+    return if (path.startsWith("/")) File(path) else File(uriString.removePrefix("file://"))
   }
 
   private fun getExtension(uri: String): String {
